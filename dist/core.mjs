@@ -81,6 +81,8 @@ export function move(s, p, quantity, value, type, ref, date) {
   if (p.stock && p.archived) p.archived = false;
   s.stockLog.unshift({id:id(), date, sku:p.sku, name:p.name, quantity, value, type, ref});
 }
+const productPhoto = value => typeof value==='string' && value.length<=48_000 &&
+  /^data:image\/jpeg;base64,[a-zA-Z0-9+/]+={0,2}$/.test(value);
 export function saveProduct(s, input, productId = '', date = today()) {
   const sku = clean(input.sku, 32).toUpperCase();
   const name = clean(input.name, 90);
@@ -90,6 +92,11 @@ export function saveProduct(s, input, productId = '', date = today()) {
     [p.sku, p.barcode.toUpperCase()].filter(Boolean).some(code => code === sku || code === barcode.toUpperCase())),
     'This SKU or barcode is already in use.');
   const fields = {sku,name,barcode, price:toCents(input.price), tax:toCents(input.tax), reorder:toCount(input.reorder)};
+  if (Object.hasOwn(input,'category')) fields.category=clean(input.category,40);
+  if (Object.hasOwn(input,'photo')) {
+    requireThat(input.photo===''||productPhoto(input.photo),'The product thumbnail is invalid or too large.');
+    fields.photo=input.photo;
+  }
   requireThat(fields.tax <= 10000, 'Tax must be between 0% and 100%.');
   const current = s.products.find(p => p.id === productId);
   if (current) {
@@ -344,7 +351,8 @@ const cashCountShape = c => object(c) && validDate(c.date) &&
   nonnegative(c.opening) && nonnegative(c.counted) &&
   Number.isSafeInteger(c.expected) && c.variance===c.counted-c.expected && Number.isSafeInteger(c.variance);
 const storeShape = s => object(s) && string(s.name,90) && !!s.name && string(s.address,300) && string(s.taxId,40) && string(s.taxLabel,24) && !!s.taxLabel;
-const productShape = p => object(p) && typeof p.id === 'string' && /^[a-f0-9]{24}$/.test(p.id) && /^([A-Z0-9][A-Z0-9._-]{0,31})$/.test(p.sku) && string(p.name,90) && !!p.name && string(p.barcode,48) && nonnegative(p.price) && integer(p.tax,0,10000) && integer(p.reorder,0,1000000) && integer(p.stock,0,1000000) && nonnegative(p.value) && (p.stock > 0 || !p.value) && typeof p.archived === 'boolean';
+const productShape = p => object(p) && typeof p.id === 'string' && /^[a-f0-9]{24}$/.test(p.id) && /^([A-Z0-9][A-Z0-9._-]{0,31})$/.test(p.sku) && string(p.name,90) && !!p.name && string(p.barcode,48) && nonnegative(p.price) && integer(p.tax,0,10000) && integer(p.reorder,0,1000000) && integer(p.stock,0,1000000) && nonnegative(p.value) && (p.stock > 0 || !p.value) && typeof p.archived === 'boolean' && (p.category===undefined||string(p.category,40)) &&
+  (p.photo===undefined||p.photo===''||productPhoto(p.photo));
 const rowShape = r => object(r) && string(r.id,32) && string(r.sku,32) && string(r.name,90) && integer(r.qty,1,1000000) && nonnegative(r.price) && integer(r.rate,0,10000) && nonnegative(r.net) && nonnegative(r.discount??0) && nonnegative(r.price * r.qty) && r.net + (r.discount??0) === r.price * r.qty && nonnegative(r.tax) && r.tax === roundRatio(r.net,r.rate,10000) && nonnegative(r.cost);
 function transactionShape(t, productIds) {
   if (!object(t) || !string(t.customer,90) || !validDate(t.date) || !list(t.rows,rowShape) || !t.rows.length || !unique(t.rows,'id') || !t.rows.every(r => productIds.has(r.id))) return false;

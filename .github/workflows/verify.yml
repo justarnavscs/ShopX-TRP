@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -17,4 +17,18 @@ jobs:
           node-version: '24'
       - run: node --test test/*.test.mjs
       - run: cargo test --locked --manifest-path rust-core/Cargo.toml
-      - run: node --check dist/app.mjs && node --check dist/sw.js
+      - run: for file in dist/*.mjs dist/sw.js; do node --check "$file" || exit; done
+      - name: Install browser test dependencies
+        run: |
+          python3 -m pip install 'playwright==1.58.0'
+          python3 -m playwright install --with-deps chromium
+      - name: Exercise retail checkout in Chromium
+        run: |
+          python3 -m http.server 8768 --bind 127.0.0.1 --directory dist &
+          shopx_test_server=$!
+          trap 'kill "$shopx_test_server"' EXIT
+          for attempt in {1..20}; do
+            curl --fail --silent http://127.0.0.1:8768/ >/dev/null && break
+            sleep 1
+          done
+          python3 test/counter-browser.py
