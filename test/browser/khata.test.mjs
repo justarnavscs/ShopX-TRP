@@ -65,7 +65,7 @@ test('offline customer khata: review on a phone, reject a stale balance, open re
   await dialog.getByRole('button',{name:receipt,exact:true}).click();
   await dialog.getByRole('button',{name:'Record payment',exact:true}).click();
   await dialog.getByRole('button',{name:'Record payment',exact:true}).click();
-  await dialog.locator('dl').getByText('Paid',{exact:true}).waitFor();
+  await dialog.locator('dl.details-list').getByText('Paid',{exact:true}).waitFor();
   await dialog.getByRole('button',{name:'Close dialog'}).click();
   await dialog.waitFor({state:'hidden'});
   await page.getByText(/No open sales linked/).waitFor();
