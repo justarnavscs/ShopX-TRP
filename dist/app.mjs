@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 import {METHODS,PERMISSIONS,ACCOUNTS,money,today,id,initializeMoneyCore,moneyEngine,requireThat,blank,priced,outstanding,billStatus,stockState,balances,dateOffset,validateBackup,validDate,toCount,cashMovement} from './core.mjs';
-import {localRequest,pickCompany,newCompany} from './local.mjs';
+import {localRequest,pickCompany,newCompany,importCompany} from './local.mjs';
 import {amountDue,aging,report,VOUCHER_TYPES,voucherAccounts} from './erp.mjs';
+import {drive,loadIdentity,connectDrive,disconnectDrive,driveConnected,driveClientIdKey,validClientId,sealBackup,unsealBackup} from './drive.mjs';
 await initializeMoneyCore();
 const ICONS = {
   overview:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -176,7 +177,7 @@ function paintNavigation(page) {
   }).join('');
   $('store-name').textContent=state.store.name;
   $('store-initials').textContent=state.store.name.split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase();
-  $('store-context').textContent=matchingRole()?.name||(company.sample?'Sample company':'On this device');
+  $('store-context').textContent=matchingRole()?.name||'On this device';
   $('company-picker').hidden=!access;
   $('company-picker').disabled=!!role;
   const connected=!!access&&!storageError;
@@ -238,11 +239,16 @@ function overview() {
     ['accounting','due','accounts','Receipts with balance','Review unpaid and part-paid sales',state.invoices.filter(b=>!b.voided&&outstanding(b)>0).length,'neutral']
   ].filter(([path])=>allowed(path));
   const canSeeSales=allowed('accounting');
+  const newBooks=!state.products.length&&!state.journal.length&&!state.orders.length;
+  const startActions=allowed('inventory')?link('Add your first product','inventory','', 'plus'):'';
+  const heroActions=newBooks?startActions:allowed('pos')?link('Open point of sale','pos','', 'pos'):
+    allowed('accounting')?link('Open accounting','accounting'):'';
   const recent=allowed('accounting')||allowed('pos')?panel(panelHead('Recent receipts','Latest issued receipts',allowed('accounting')?link('All receipts','accounting','flat'):'')+
     table(['Receipt','Customer','Date','Status','~Total'],billRows(state.invoices.slice(0,5)),'Your first receipt will appear here.')):'';
   return title('Overview','Sales, stock and orders at a glance.',actions(['<div class="date-label">'+icon('date')+formatted(today())+'</div>',button('Refresh','refresh',{kind:'flat',icon:'refresh'})]))+
-    '<section class="hero"><div>'+(state.demo?'<span class="hero-label">Sample workspace</span>':'')+'<h2>'+esc(state.store.name)+'</h2><p>'+(state.demo?'Explore the sample records, or start with an empty store in Settings.':'Manage sales, stock and orders for this store.')+'</p></div><div class="hero-actions">'+
-    (allowed('pos')?link('Open point of sale','pos','', 'pos'):allowed('accounting')?link('Open accounting','accounting'):'')+'</div></section>'+
+    '<section class="hero"><div><h2>'+esc(state.store.name)+'</h2><p>'+
+    (newBooks?'Your books are empty. Add stock to start recording sales.':'Manage sales, stock and orders for this company.')+'</p></div>'+
+    '<div class="hero-actions">'+heroActions+'</div></section>'+
     '<div class="metric-grid">'+(canSeeSales?metric('Sales today',money(sold),'Net of tax and reversals','trend')+
     metric('Receivables',money(due),'Outstanding customer payments','accounts'):'')+
     (allowed('orders')?metric('Open orders',qty(open),late?qty(late)+' overdue':'Awaiting fulfilment','orders'):'')+
@@ -414,11 +420,11 @@ function settings() {
         field('Tax registration ID',input('taxId',{value:state.store.taxId,max:40})),field('Address',input('address',{value:state.store.address,max:300})),
         field('Tax label',input('taxLabel',{value:state.store.taxLabel,required:true,max:24}))]),'Save store profile'))+
     panel(panelHead('Backups and migration')+
-      notice('Full backups may contain customer names and receipt verification data. Store copies in a restricted, encrypted location.')+
-      '<div class="layout-gap">'+actions([button('Download backup','backup',{icon:'download'}),
+      notice('Download a local copy or encrypt a backup before sending it to Google Drive.')+
+      '<div class="layout-gap">'+actions([button('Download backup','backup',{icon:'download'}),button('Google Drive backups','drive-open'),
       ...(legacy?[button('Download old browser records','legacy-backup',{icon:'download'})]:[])])+'</div>'+
-      '<div class="layout-gap">'+form('restore',field('Import into an empty workspace',input('backup',{type:'file',required:true,extra:'accept=".json,application/json"'}),
-        'Choose a ShopX backup. Start a new company first if this company already has records.'),'Review backup')+'</div>')+
+      '<div class="layout-gap">'+form('restore',field('Import as a new company',input('backup',{type:'file',required:true,extra:'accept=".json,application/json"'}),
+        'Choose a ShopX backup. A restore adds a separate company.'),'Review backup')+'</div>')+
     panel(panelHead('Local role previews','Choose which modules a role can open.',button('Add role','new-role',{kind:'primary',icon:'plus'}))+
       notice('Role previews are workflow layouts. People who share this browser profile can leave a preview.')+
       '<div class="layout-gap">'+table(['Role','Visible modules','Actions'],roleRows)+'</div>')+
@@ -432,7 +438,7 @@ function privacy() {
   return title('Privacy policy','How ShopX uses information on this device.')+panel('<div class="prose">'+
     '<h2>Storage</h2><p>ShopX keeps company details, parties, stock, orders, ledgers, receipts, bank statements and audit history in this browser’s IndexedDB. The hosted app serves the application files. It does not receive your accounting records.</p>'+
     '<h2>Access</h2><p>There is no account sign-in. Profiles on the same device keep separate browser databases. Anyone who can open this browser profile can use the records. Role previews are intended for configuring the interface.</p>'+
-    '<h2>Exports and sharing</h2><p>Backup and CSV files, downloaded receipts and printed reports can contain personal information. Opening a WhatsApp draft passes its previewed message to WhatsApp.</p>'+
+    '<h2>Exports and sharing</h2><p>Backup and CSV files, downloaded receipts and printed reports can contain personal information. Choosing Google Drive loads Google authorization and stores your encrypted backup in your Google account. ShopX keeps the Drive access token in memory. Opening a WhatsApp draft passes its previewed message to WhatsApp.</p>'+
     '<h2>Retention</h2><p>Data stays with this browser profile until you clear its site data. Export backups regularly and store them securely. Clearing browser data does not remove copies that you downloaded or shared.</p></div>');
 }
 function about() {
@@ -754,6 +760,35 @@ const formHandlers = {
     await update('settings','member',data);
     return 'Staff role saved.';
   },
+  async 'drive-config'(data) {
+    permitted('settings');
+    const client=data.clientId.trim();
+    requireThat(validClientId(client),'Enter a Google OAuth web client ID ending in apps.googleusercontent.com.');
+    currentDriveClient=client;
+    disconnectDrive();
+    try {localStorage.setItem(driveClientIdKey,client);} catch {}
+    await driveDialog();
+  },
+  async 'drive-save'(data) {
+    permitted('settings');
+    requireThat(data.pass===data.confirm,'The passphrases do not match.');
+    requireThat(driveConnected(),'Connect Google Drive again.');
+    const snapshot=structuredClone(state);
+    const sealed=await sealBackup(snapshot,data.pass);
+    await drive.save(sealed);
+    await driveBackups();
+    toast('Encrypted backup saved to Google Drive.');
+  },
+  async 'drive-restore'(data) {
+    permitted('settings');
+    requireThat(driveConnected()&&selectedDriveBackup,'Select a backup from the Drive list.');
+    const raw=await drive.download(selectedDriveBackup);
+    const snapshot=await unsealBackup(raw,data.pass);
+    await importCompany(snapshot);
+    selectedDriveBackup='';
+    await activateCompany();
+    toast('Drive backup restored as a separate company.');
+  },
   async restore(data) {
     permitted('settings');
     requireThat(data.backup?.size>0&&data.backup.size<=20_000_000,'Choose a nonempty ShopX JSON backup under 20 MB.');
@@ -762,7 +797,7 @@ const formHandlers = {
     catch { throw new Error('This file is not a valid ShopX backup. The workspace was preserved.'); }
     requireThat(!imported.demo,'Choose a backup from a live store.');
     openDialog('Confirm workspace import',
-      notice(esc(imported.store.name)+' · '+qty(imported.products.length)+' products · '+qty(imported.invoices.length)+' receipts.')+
+      notice(esc(imported.store.name)+' · '+qty(imported.products.length)+' products · '+qty(imported.invoices.length)+' receipts. This opens as a new company.')+
       '<p class="notice error" data-error role="alert"></p><div class="layout-gap">'+button('Import this backup','restore-confirm',{kind:'primary'})+'</div>');
     pendingBackup=imported;
   }
@@ -869,6 +904,14 @@ const uiActions = {
   close:closeDialog,
   print:()=>window.print(),
   companies:companyDialog,
+  'drive-open':driveDialog,
+  async 'drive-connect'() {
+    permitted('settings');
+    await connectDrive(currentDriveClient);
+    await driveBackups();
+  },
+  'drive-disconnect'() {disconnectDrive();return driveDialog();},
+  'drive-select':restoreDriveDialog,
   async 'company-switch'(id) { requireThat(!role&&!working,'Exit the role preview before changing companies.'); await pickCompany(id); await activateCompany(); },
   'new-party':()=>partyDialog(),
   'edit-party':id=>partyDialog(state.parties.find(p=>p.id===id)),
@@ -1010,9 +1053,11 @@ const uiActions = {
   },
   async 'restore-confirm'() {
     requireThat(pendingBackup,'Select the backup again.');
-    await update('settings','restore',{workspace:pendingBackup});
-    pendingBackup=null; clearCart();
-    return 'Workspace imported.';
+    permitted('settings');
+    await importCompany(pendingBackup);
+    pendingBackup=null;
+    await activateCompany();
+    toast('Backup restored as a separate company.');
   },
   'new-role':()=>roleDialog(),
   'edit-role':r=>roleDialog(state.roles.find(row=>row.id===r)),
@@ -1037,7 +1082,7 @@ document.addEventListener('click',async e=>{
   }
   const action=uiActions[target.dataset.action];
   if (!action) return;
-  const guard=target.dataset.action.endsWith('confirm')||target.dataset.action==='archive'||target.dataset.action==='refresh';
+  const guard=target.dataset.action.endsWith('confirm')||target.dataset.action==='archive'||target.dataset.action==='refresh'||target.dataset.action==='drive-connect';
   if (guard) target.disabled=true;
   try {
     const result=await action(target.dataset.id);
@@ -1051,7 +1096,7 @@ document.addEventListener('click',async e=>{
 function companyDialog() {
   openDialog('Companies',panelHead('Open a workspace')+
     '<div class="company-list">'+companyList.map(c=>'<button type="button" class="button '+(c.id===company.id?'selected':'')+
-      '" data-action="company-switch" data-id="'+esc(c.id)+'">'+esc(c.name)+(c.sample?' · Sample':'')+'</button>').join('')+'</div>'+
+      '" data-action="company-switch" data-id="'+esc(c.id)+'">'+esc(c.name)+'</button>').join('')+'</div>'+
     '<div class="layout-gap">'+panelHead('Start a separate company')+form('company-create',field('Company name',input('name',{required:true})),'Create company')+'</div>');
 }
 async function activateCompany() {
@@ -1251,6 +1296,7 @@ function reportsPage() {
 }
 function featureGuide() {
   const items=[
+    ['Storage and backups','Starts at zero per company. Browser database, backups and optional encrypted Google Drive transfers.'],
     ['Stock and inventory','SKU and barcode catalogue, weighted-average valuation, low-stock queue and transactions.'],
     ['Calculation and valuation','Rust/WebAssembly rounds proportionally in paise. Reports include inventory value, P&L and balance sheet.'],
     ['Transaction automation','Sales, purchases, payments and returns post balanced entries. Period close protects historical postings.'],
@@ -1267,6 +1313,54 @@ function featureGuide() {
     ['Rust and licensing','Rust source and tests. The ShopX implementation is offered under MIT OR Apache-2.0.']
   ];
   return panel(panelHead('From your notebook')+table(['Requested capability','ShopX implementation'],items.map(([name,value])=>cell('<strong>'+esc(name)+'</strong>')+cell(esc(value)))));
+}
+
+let currentDriveClient='';
+let selectedDriveBackup='';
+try {const saved=localStorage.getItem(driveClientIdKey)||'';if(validClientId(saved))currentDriveClient=saved;} catch {}
+function driveSetup() {
+  return panelHead('Drive connection')+
+    form('drive-config',field('Google OAuth web client ID',input('clientId',{required:true,value:currentDriveClient,max:160}),
+      'Use a Web application client with this origin: '+esc(location.origin)+'.')+
+      '<p class="subtle">Enable the Google Drive API for its Google Cloud project. ShopX requests access to the files it creates.</p>','Save client ID')+
+    '<div id="drive-connection-actions" class="actions layout-gap"></div>';
+}
+async function driveDialog() {
+  permitted('settings');
+  if (driveConnected()) {
+    await driveBackups();
+    return;
+  }
+  openDialog('Google Drive backups',notice('Backups are encrypted on this device before they are sent to Google Drive. Keep your passphrase to restore the company.')+
+    '<div class="layout-gap">'+driveSetup()+'</div>');
+  if (currentDriveClient) {
+    const actions=$('drive-connection-actions');
+    actions.innerHTML=notice('Preparing Google authorization…');
+    try {
+      await loadIdentity();
+      if (actions.isConnected) actions.innerHTML=button('Connect Google Drive','drive-connect',{kind:'primary'});
+    } catch (error) {
+      if (actions.isConnected) actions.innerHTML=errorBox+button('Retry Google connection','drive-open');
+      if (actions.isConnected) actions.querySelector('[data-error]').textContent=error.message;
+    }
+  }
+}
+async function driveBackups() {
+  const backups=await drive.list();
+  openDialog('Google Drive backups','<div class="stack">'+
+    panelHead('Encrypted backups',state.store.name,button('Disconnect','drive-disconnect',{kind:'flat'}))+
+    form('drive-save',panelGrid([
+      field('Backup passphrase',input('pass',{type:'password',required:true,max:256,extra:'minlength="12" autocomplete="new-password"'})),
+      field('Confirm passphrase',input('confirm',{type:'password',required:true,max:256,extra:'minlength="12" autocomplete="new-password"'}))
+    ]),'Encrypt and upload')+
+    panelHead('Restore from Google Drive','Restores open as separate companies.')+
+    table(['Backup','Action'],backups.map(b=>cell(esc(b.name))+cell(button('Restore','drive-select',{id:b.id,kind:'flat'}))),'No ShopX backups in this connection.')+
+    '</div>');
+}
+function restoreDriveDialog(id) {
+  selectedDriveBackup=id;
+  openDialog('Restore an encrypted backup',form('drive-restore',
+    field('Backup passphrase',input('pass',{type:'password',required:true,max:256,extra:'autocomplete="current-password"'})),'Restore as a new company'));
 }
 
 applyRouteFilter();

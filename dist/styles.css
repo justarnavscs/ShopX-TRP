@@ -474,3 +474,23 @@ kbd { font: inherit; border: 1px solid #b3d0c4; border-radius: 5px; padding: 1px
   .breadcrumb strong { max-width: 81px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .form-grid { grid-template-columns: 1fr; }
 }
+
+/* Glass is reserved for navigation and transient controls. Ledger surfaces stay opaque. */
+.metric,.panel {
+  background: #fbfdfb;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: #d0e2d9;
+  box-shadow: 0 4px 14px #173e2e0b;
+}
+.hero {
+  background: #115448;
+  box-shadow: 0 6px 16px #24564524;
+}
+.hero::before,.hero::after { display: none; }
+.sidebar,.topbar { background-color: #effbf6b9; }
+.range-control,.date-label { background: #e7f5ed; }
+:root[data-appearance="solid"] .sidebar,:root[data-appearance="solid"] .topbar { background: #fbfefc; }
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar,.topbar,dialog { background: #fbfefc; }
+}

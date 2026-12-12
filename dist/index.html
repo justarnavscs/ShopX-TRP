@@ -6,7 +6,7 @@
   <meta name="description" content="ShopX TRP retail workspace for billing, stock, orders and bookkeeping.">
   <meta name="color-scheme" content="light">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/ https://www.googleapis.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>ShopX TRP · Counter workspace</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
@@ -25,7 +25,7 @@
       <button type="button" id="close-menu" class="icon-button mobile-menu" aria-label="Close navigation"></button>
       <nav id="navigation"></nav>
       <div class="sidebar-bottom">
-        <button type="button" class="store-card" data-action="companies" id="company-picker" aria-label="Switch company"><span class="store-avatar" id="store-initials">CM</span><div><strong id="store-name">Corner Market</strong><small id="store-context">Sample workspace</small></div><span class="company-chevron" aria-hidden="true">⌄</span></button>
+        <button type="button" class="store-card" data-action="companies" id="company-picker" aria-label="Switch company"><span class="store-avatar" id="store-initials">CM</span><div><strong id="store-name">My company</strong><small id="store-context">On this device</small></div><span class="company-chevron" aria-hidden="true">⌄</span></button>
         <div class="side-links"><a href="#privacy">Privacy</a><span aria-hidden="true">·</span><a href="#about">About</a></div>
       </div>
     </aside>

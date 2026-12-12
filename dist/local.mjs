@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
-import {blank,demo,validateBackup,id,requireThat,today,dateOffset} from './core.mjs';
+import {blank,validateBackup,id,requireThat} from './core.mjs';
 import {execute,publicCheck,candidates,commandReply,AppError} from './domain.mjs';
 import {migrate,erpAction,saleParty,validateErp} from './erp.mjs';
 
-const primary='sample-store';
+const primary='default-company';
 const key='shopx.active-company';
 const erpTypes=new Set(['party','purchase','purchase-order','purchase-cancel','supplier-payment','purchase-return','sale-return','voucher','lock']);
 const access={owner:true,name:'Local workspace',permissions:[]};
@@ -52,20 +52,6 @@ const valid = s => {
   requireThat(debits<=limit,'The ledger exceeds the supported amount range.');
   return s;
 };
-function createSample() {
-  const s=migrate(demo());
-  erpAction(s,access,'party',{name:'Kaveri Wholesale',type:'Supplier'});
-  erpAction(s,access,'party',{name:'Sunrise Café',type:'Customer'});
-  const partyId=s.parties.find(p=>p.type==='Supplier').id;
-  const item=s.products.find(p=>p.sku==='TEA-026');
-  const purchase={partyId,date:today(),due:dateOffset(today(),10),vendorRef:'KW-105',
-    items:[{id:item.id,qty:'10',cost:'142.00',rate:'5.00'}],method:'On account'};
-  erpAction(s,access,'purchase',purchase);
-  erpAction(s,access,'purchase-order',{...purchase,vendorRef:'',items:[{id:s.products[0].id,qty:'18',cost:'239',rate:'5'}]});
-  erpAction(s,access,'voucher',{type:'Payment',note:'Counter supplies',lines:[
-    {side:'debit',account:'Operating expenses',amount:'180'},{side:'credit',account:'Cash',amount:'180'}]});
-  return valid(s);
-}
 function apply(s,type,payload) {
   let next=s,result;
   const auditCount=s.audit.length;
@@ -96,18 +82,18 @@ function apply(s,type,payload) {
 async function workspace() {
   return transaction('readwrite',async ({companies})=>{
     let entry=await req(companies.get(active));
-    if (!entry) {
+    if (!entry || entry.sample) {
       active=primary;
       entry=await req(companies.get(primary));
     }
     if (!entry) {
-      entry={id:primary,name:'Corner Market',sample:true,workspace:createSample()};
+      entry={id:primary,name:'My company',sample:false,workspace:migrate(blank('My company'))};
       await req(companies.add(entry));
     }
     const roster=await req(companies.getAll());
     return {workspace:valid(migrate(entry.workspace)),access,
       company:{id:entry.id,sample:entry.sample},
-      companies:roster.map(({id,name,sample})=>({id,name,sample}))};
+      companies:roster.filter(c=>!c.sample).map(({id,name})=>({id,name}))};
   });
 }
 export async function pickCompany(selection) {
@@ -115,6 +101,15 @@ export async function pickCompany(selection) {
   requireThat(exists,'This workspace is unavailable.');
   active=selection;
   try {sessionStorage.setItem(key,active);} catch {}
+}
+export async function importCompany(snapshot) {
+  const company=valid(migrate(structuredClone(snapshot)));
+  requireThat(!company.demo&&!company.invoices.some(b=>b.demo),'Choose a backup from a live company.');
+  company.rev=0;
+  company.members=[];
+  const entry={id:id(),name:company.store.name+' · restored',sample:false,workspace:company};
+  await transaction('readwrite',({companies})=>req(companies.add(entry)));
+  await pickCompany(entry.id);
 }
 export async function newCompany(name) {
   const title=String(name??'').trim().slice(0,90);
