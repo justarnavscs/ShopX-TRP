@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {chromium,webkit,firefox} from 'playwright';
+import {createDesk} from '../../serve.mjs';
+
+test('offline customer khata: review on a phone, reject a stale balance, open receipt',{timeout:45000}, async t=>{
+  const server=createDesk().listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const originUrl='http://127.0.0.1:'+server.address().port+'/';
+  const engine=process.env.BROWSER||'chromium';
+  const browser=await ({chromium,webkit,firefox})[engine].launch({executablePath:process.env.BROWSER_PATH||undefined,headless:true});
+  t.after(()=>browser.close());
+  const phone=await browser.newContext({viewport:{width:360,height:740},isMobile:engine!=='firefox',hasTouch:true});
+  const page=await phone.newPage(),errors=[];
+  page.on('pageerror',err=>errors.push(err.message));
+  page.setDefaultTimeout(12000);
+  await page.goto(originUrl);
+  await page.getByText('Ready offline',{exact:true}).waitFor();
+  await phone.setOffline(true);
+  const command=async(type,payload,rev)=>page.evaluate(async data=>{
+    const {localRequest}=await import('./local.mjs');
+    return (await localRequest('./api/commands',JSON.stringify(data))).result;
+  },{type,payload,rev,key:String(rev).padStart(24,'0')});
+  const state=async()=>page.evaluate(async()=>{
+    const {localRequest}=await import('./local.mjs');
+    return (await localRequest('./api/workspace')).workspace;
+  });
+  const id=await command('product',{sku:'TEA',name:'Tea',tax:'0',price:'20.65',cost:'1.25',stock:'3',reorder:'1'},0);
+  await command('party',{type:'Customer',name:'Asha <Central>',phone:'0000000000'},1);
+  const partyId=(await state()).parties[0].id;
+  const receipt=await command('sale',{partyId,method:'On account',cart:[{id,quantity:2}],due:'2020-04-01'},2);
+  await command('payment',{id:receipt,method:'Cash',amount:'10.05'},3);
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.copied=value;}}});
+  });
+  await page.goto(originUrl+'#parties');
+  await page.reload();
+  const review=page.locator('[data-action="khata-review"]'),dialog=page.getByRole('dialog');
+  await review.click();
+  assert.match(await dialog.innerText(),/Asha <Central>/);
+  const draft=await dialog.getByLabel('Reminder draft').inputValue();
+  assert.match(draft,/Overdue: ₹31\.25/);
+  assert.doesNotMatch(draft,/Asha|0000000000|SX-/);
+  assert.equal(await page.evaluate(()=>window.copied),undefined);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  const copy=dialog.getByRole('button',{name:'Copy reminder'});
+  await copy.click();
+  await dialog.getByText(/Reminder copied/).waitFor();
+  assert.equal(await page.evaluate(()=>window.copied),draft);
+  assert.equal((await state()).rev,4);
+  await page.evaluate(()=>{window.copied=null;});
+  await command('payment',{id:receipt,method:'Cash',amount:'0.25'},4);
+  await copy.click();
+  await dialog.getByText(/Workspace changed/).waitFor();
+  assert.equal(await page.evaluate(()=>window.copied),null);
+  assert.equal(await copy.isDisabled(),true);
+  assert.equal(await dialog.getByLabel('Reminder draft').inputValue(),'');
+  await page.reload();
+  await review.click();
+  assert.match(await dialog.getByLabel('Reminder draft').inputValue(),/Overdue: ₹31\.00/);
+  await dialog.getByRole('button',{name:receipt,exact:true}).click();
+  await dialog.getByRole('button',{name:'Record payment',exact:true}).click();
+  await dialog.getByRole('button',{name:'Record payment',exact:true}).click();
+  await dialog.locator('dl').getByText('Paid',{exact:true}).waitFor();
+  await dialog.getByRole('button',{name:'Close dialog'}).click();
+  await dialog.waitFor({state:'hidden'});
+  await page.getByText(/No open sales linked/).waitFor();
+  assert.deepEqual(errors,[]);
+});

@@ -25,7 +25,7 @@ for(const width of [390,1366])test(engine+' '+width+': offline checkout, receipt
  const page=await browser.newPage({viewport:{width,height:844},isMobile:mobile&&engine!=='firefox',hasTouch:mobile});
  page.setDefaultTimeout(18000);
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.addInitScript(()=>{window.print=()=>{window.__shopxPrintWidth=document.body.dataset.shopxRoll;};});
+ await page.addInitScript(()=>{window.print=()=>{window.__shopxPrintWidth=document.body.dataset.shopxRoll;window.__shopxPrintPaper=document.body.dataset.shopxPaper;};});
  await page.goto(origin);
  await page.getByText('Ready offline',{exact:true}).waitFor();
  await fit(page);
@@ -58,7 +58,19 @@ for(const width of [390,1366])test(engine+' '+width+': offline checkout, receipt
  const thumb=page.locator('.counter-photo');
  assert.match(await thumb.getAttribute('src'),/^data:image\/jpeg;base64,/);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ if(mobile){
+   const checkout=page.locator('form[data-form=bill]');
+   await checkout.getByLabel('Payment method').selectOption('Split');
+   await checkout.getByLabel('Cash (₹)').fill('12.34');
+   await checkout.getByLabel('Card (₹)').fill('37.65');
+   assert.match(await checkout.locator('[data-split-summary]').textContent(),/Remaining ₹0[.]01/);
+   await checkout.getByRole('button',{name:'Issue receipt',exact:true}).click();
+   await checkout.getByText(/Split payments must equal/).waitFor();
+   await checkout.getByLabel('Bank transfer (₹)').fill('0.01');
+   await fit(page);
+ }
  await page.getByRole('button',{name:'Issue receipt',exact:true}).click();
+ if(mobile)await dialog.getByRole('cell',{name:'Bank transfer',exact:true}).waitFor();
  await dialog.getByRole('button',{name:'Print 58 mm',exact:true}).click();
  assert.equal(await page.evaluate(()=>window.__shopxPrintWidth),'58');
  await page.emulateMedia({media:'print'});
@@ -66,6 +78,24 @@ for(const width of [390,1366])test(engine+' '+width+': offline checkout, receipt
  await page.emulateMedia({media:'screen'});
  await dialog.getByRole('button',{name:'Print 80 mm',exact:true}).click();
  assert.equal(await page.evaluate(()=>window.__shopxPrintWidth),'80');
+ for(const paper of ['A4','A5']){
+   await dialog.getByRole('button',{name:'Print '+paper,exact:true}).click();
+   assert.equal(await page.evaluate(()=>window.__shopxPrintPaper),paper.toLowerCase());
+   assert.equal(await page.evaluate(()=>window.__shopxPrintWidth),undefined);
+   await page.emulateMedia({media:'print'});
+   assert.equal(await dialog.locator('.paper-receipt').isVisible(),true);
+   assert.equal(await dialog.locator('.counter-roll').isVisible(),false);
+   assert.match(await dialog.locator('.paper-receipt').innerText(),/Test Soap[\s\S]*₹50\.00/);
+    if (engine==='chromium' && !mobile) {
+      const pdf=await page.pdf({preferCSSPageSize:true});
+      const box=pdf.toString('latin1').match(/\/MediaBox \[0 0 ([0-9.]+) ([0-9.]+)\]/);
+      const [w,h]=paper==='A4'?[595,842]:[420,595];
+      assert.ok(box&&Math.abs(Number(box[1])-w)<2&&Math.abs(Number(box[2])-h)<2,'Wrong PDF paper size for '+paper);
+    }
+   await page.emulateMedia({media:'screen'});
+ }
+ await page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
+ assert.equal(await page.evaluate(()=>document.body.dataset.shopxPaper),undefined);
  assert.deepEqual(errors,[]);
  await page.reload();
  await page.getByText('001234 · 1 in stock',{exact:true}).waitFor();

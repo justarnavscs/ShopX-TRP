@@ -2,6 +2,10 @@
 
 ShopX is a standalone, account-free retail ERP with an original interface. It uses the browser's IndexedDB for each company and Rust WebAssembly for paise rounding, ledger arithmetic and returns allocation. Business records remain on the device. Each company has its own book and numbering sequences. A fresh browser opens a blank company. Use **Companies** to add or open a second company.
 
+- [Customer Khata and reminder drafts](docs/KHATA.md)
+- [Receipt printing and PDF](docs/Receipt-Printing.md)
+- [Khazana comparison and reliability checklist](docs/Khazana-Reference.md)
+
 ## Start on a computer or phone
 
 **Keep using the original address and browser profile if you already have records.** Changing the hostname, port, browser profile or installed-app storage container can show an empty company even on the same device. Do not clear site data. Use an encrypted backup to move records. This edition has no staff logins, network database or automatic synchronization; use Team for a shared company.
