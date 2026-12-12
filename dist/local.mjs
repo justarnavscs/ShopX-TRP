@@ -14,16 +14,26 @@ try {active=sessionStorage.getItem(key)||primary;} catch {active=primary;}
 const req=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
 function storeDb() {
   if (!promise) promise=new Promise((resolve,reject)=>{
+    if(!globalThis.indexedDB)throw new AppError(503,'Browser storage is unavailable. Open ShopX in a regular browser tab and allow site data.');
+    if(!globalThis.crypto?.subtle||!globalThis.structuredClone)throw new AppError(503,'Use a current browser over HTTPS or localhost. This browser cannot safely save transactions.');
+    let blocked=false;
     const open=indexedDB.open('ShopX-TRP-Desk',1);
     open.onupgradeneeded=()=>{
       open.result.createObjectStore('companies',{keyPath:'id'});
       open.result.createObjectStore('writes',{keyPath:'id'});
     };
-    open.onsuccess=()=>{open.result.onversionchange=()=>open.result.close();resolve(open.result);};
+    open.onsuccess=()=>{
+      const db=open.result;
+      if(blocked){db.close();return;}
+      db.onclose=()=>{promise=undefined;};
+      db.onversionchange=()=>{db.close();promise=undefined;};
+      resolve(db);
+    };
     open.onerror=()=>reject(open.error);
-    open.onblocked=()=>reject(new Error('Close other ShopX tabs to finish the local database upgrade.'));
+    open.onblocked=()=>{blocked=true;reject(new AppError(503,'Close other ShopX tabs and try again.'));};
   });
-  return promise;
+  const pending=promise;
+  return pending.catch(error=>{if(pending===promise)promise=undefined;throw error;});
 }
 async function transaction(mode,fn) {
   const db=await storeDb();
@@ -130,7 +140,7 @@ export async function newCompany(name) {
 }
 export async function localRequest(path,body) {
   try {
-    if (path.endsWith('/workspace')) return workspace();
+    if (path.endsWith('/workspace')) return await workspace();
     const data=JSON.parse(body);
     if (path.endsWith('/query')) {
       const current=(await workspace()).workspace;
@@ -172,7 +182,7 @@ export async function localRequest(path,body) {
     if (error instanceof AppError) throw error;
     if (error?.name==='QuotaExceededError') throw new AppError(507,'Browser storage is full. Export a backup before freeing space.');
     if (error?.name==='SecurityError'||error?.name==='InvalidStateError') {
-      throw new AppError(503,'This browser has blocked local storage. Open ShopX in a regular browser tab.');
+      throw new AppError(503,'This browser has blocked local storage. Open ShopX in a regular browser tab and allow site data.');
     }
     throw new AppError(422,error.message||'The action could not be saved.');
   }

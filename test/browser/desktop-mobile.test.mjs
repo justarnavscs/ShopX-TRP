@@ -1,0 +1,175 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+import assert from 'node:assert/strict';
+import {test,before,after} from 'node:test';
+import {once} from 'node:events';
+import {resolve} from 'node:path';
+import {createDesk} from '../../serve.mjs';
+import {chromium,webkit,firefox} from 'playwright';
+
+const engine=process.env.BROWSER||'chromium';
+const type={chromium,webkit,firefox}[engine];
+const server=createDesk();
+let origin;
+before(async()=>{
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  origin='http://127.0.0.1:'+server.address().port+'/';
+});
+after(()=>server.close());
+const launch=()=>type.launch({executablePath:process.env.BROWSER_PATH||undefined,headless:true});
+const fit=async page=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+for(const width of [390,1366])test(engine+' '+width+': offline checkout, receipt rolls, stock and encrypted restore',async t=>{
+ const browser=await launch();
+ t.after(()=>browser.close());
+ const mobile=width<760;
+ const page=await browser.newPage({viewport:{width,height:844},isMobile:mobile&&engine!=='firefox',hasTouch:mobile});
+ page.setDefaultTimeout(18000);
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.addInitScript(()=>{window.print=()=>{window.__shopxPrintWidth=document.body.dataset.shopxRoll;};});
+ await page.goto(origin);
+ await page.getByText('Ready offline',{exact:true}).waitFor();
+ await fit(page);
+ if(mobile){
+   await page.locator('#menu').click();
+   assert.equal(await page.locator('#close-menu').evaluate(e=>e===document.activeElement),true);
+   await page.keyboard.press('Escape');
+   assert.equal(await page.locator('#menu').getAttribute('aria-expanded'),'false');
+ }
+ await page.context().setOffline(true);
+ await page.goto(origin+'index.html?source=installed#pos');
+ await page.getByRole('button',{name:'Scan items',exact:true}).click();
+ const dialog=page.getByRole('dialog');
+ await dialog.getByLabel('Barcode or SKU').fill('001234');
+ await dialog.getByRole('button',{name:'Add to bill',exact:true}).click();
+ await dialog.getByRole('button',{name:'Add this product',exact:true}).click();
+ await dialog.getByLabel('Product name').fill('Test Soap');
+ assert.equal(await dialog.getByLabel('Barcode',{exact:false}).inputValue(),'001234');
+ await dialog.getByLabel('Category').fill('Personal care');
+ await dialog.getByLabel('Unit price').fill('25');
+ await dialog.getByLabel('Opening stock').fill('3');
+ await dialog.getByLabel('Product photo').setInputFiles(resolve('dist/icon-192.png'));
+ await dialog.getByRole('button',{name:'Add product',exact:true}).click();
+ await dialog.getByRole('heading',{name:'Scan items'}).waitFor();
+ await dialog.getByRole('button',{name:'Add to bill',exact:true}).click();
+ await dialog.getByRole('button',{name:'Add one Test Soap',exact:true}).click();
+ assert.match(await dialog.locator('[data-scan-total]').textContent(),/2 units.*₹50\.00/);
+ await dialog.getByRole('button',{name:'Done scanning',exact:true}).click();
+ await page.getByRole('button',{name:'Personal care',exact:true}).click();
+ const thumb=page.locator('.counter-photo');
+ assert.match(await thumb.getAttribute('src'),/^data:image\/jpeg;base64,/);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await page.getByRole('button',{name:'Issue receipt',exact:true}).click();
+ await dialog.getByRole('button',{name:'Print 58 mm',exact:true}).click();
+ assert.equal(await page.evaluate(()=>window.__shopxPrintWidth),'58');
+ await page.emulateMedia({media:'print'});
+ assert.equal(await dialog.locator('.counter-roll').isVisible(),true);
+ await page.emulateMedia({media:'screen'});
+ await dialog.getByRole('button',{name:'Print 80 mm',exact:true}).click();
+ assert.equal(await page.evaluate(()=>window.__shopxPrintWidth),'80');
+ assert.deepEqual(errors,[]);
+ await page.reload();
+ await page.getByText('001234 · 1 in stock',{exact:true}).waitFor();
+ await fit(page);
+ await page.evaluate(()=>location.hash='settings');
+ await page.getByRole('button',{name:'Encrypted backup',exact:true}).click();
+ const pass='synthetic local secret';
+ await dialog.getByLabel('Backup passphrase').fill(pass);
+ await dialog.getByLabel('Confirm passphrase').fill(pass);
+ const download=page.waitForEvent('download');
+ await dialog.getByRole('button',{name:'Download encrypted backup'}).click();
+ const file=await download;
+ await page.locator('input[name=backup]').setInputFiles(await file.path());
+ await page.getByRole('button',{name:'Review backup'}).click();
+ await dialog.getByLabel('Backup passphrase').fill('wrong synthetic secret');
+ await dialog.getByRole('button',{name:'Review encrypted backup'}).click();
+ await dialog.getByText(/passphrase is incorrect/).waitFor();
+ await dialog.getByLabel('Backup passphrase').fill(pass);
+ await dialog.getByRole('button',{name:'Review encrypted backup'}).click();
+ await dialog.getByText(/1 product · 1 receipt/).waitFor();
+ await dialog.getByRole('button',{name:'Import this backup'}).click();
+ await page.getByText('Backup restored as a separate company.').waitFor();
+ if(mobile)await page.locator('#menu').click();
+ await page.locator('#company-picker').click();
+ assert.equal(await dialog.locator('[data-action="company-switch"]').count(),2);
+ assert.deepEqual(errors,[]);
+});
+test(engine+': blocked browser storage can be retried without a fake store',async t=>{
+ const browser=await launch();
+ t.after(()=>browser.close());
+ const page=await (await browser.newContext()).newPage();
+ page.setDefaultTimeout(7000);
+ await page.addInitScript(()=>{
+   const db=window.indexedDB;
+   Object.defineProperty(window,'indexedDB',{configurable:true,get(){throw new DOMException('Denied','SecurityError');}});
+   window.allowStorage=()=>Object.defineProperty(window,'indexedDB',{value:db,configurable:true});
+ });
+ await page.goto(origin);
+ await page.getByRole('alert').filter({hasText:'blocked local storage'}).waitFor();
+ assert.equal(await page.locator('#quick-sale').isVisible(),false);
+ await page.evaluate(()=>window.allowStorage());
+ await page.getByRole('button',{name:'Try again'}).click();
+ await page.locator('#quick-sale').waitFor();
+});
+test('Chromium: an incomplete release cannot replace the working offline cache', {skip:engine!=='chromium'},async t=>{
+ const {readFile}=await import('node:fs/promises');
+ const {createServer}=await import('node:http');
+ const script=await readFile(new URL('../../dist/sw.js',import.meta.url),'utf8');
+ const serve=server.listeners('request')[0];
+ let stage='first';
+ const activated=Promise.withResolvers();
+ const host=createServer((req,res)=>{
+   if(req.url==='/activation-test'){activated.resolve();res.writeHead(204);res.end();return;}
+   if(req.url==='/sw.js'){
+     res.writeHead(200,{'Content-Type':'text/javascript','Cache-Control':'no-store'});
+     const probe=stage==='next'?"\nself.addEventListener('activate',e=>e.waitUntil(fetch('/activation-test')));":"";
+     res.end(script.replace(/const version='[^']+';/,"const version='"+stage+"';")+probe);
+   }else if(stage==='incomplete'&&req.url==='/core.mjs'){
+     res.writeHead(200,{'Content-Type':'text/html'});
+     res.end('<html>Unrelated sign in</html>');
+   }else serve(req,res);
+ });
+ host.listen(0,'127.0.0.1');
+ await once(host,'listening');
+ const url='http://127.0.0.1:'+host.address().port+'/';
+ const browser=await launch();t.after(async()=>{await browser.close();host.close();});
+ const page=await (await browser.newContext()).newPage();
+ page.setDefaultTimeout(18000);
+ await page.goto(url);
+ await page.getByText('Ready offline').waitFor();
+ await page.evaluate(async()=>{await caches.open('another-app');});
+ async function update(){
+   return page.evaluate(async()=>{
+     const reg=await navigator.serviceWorker.ready;
+     return new Promise((resolve,reject)=>{
+       const timer=setTimeout(()=>reject(new Error('Worker transition timed out')),7000);
+       reg.addEventListener('updatefound',()=>{
+         const worker=reg.installing;
+         worker.addEventListener('statechange',()=>{
+           if(['installed','redundant'].includes(worker.state)){clearTimeout(timer);resolve(worker.state);}
+         });
+       },{once:true});
+       reg.update().catch(reject);
+     });
+   });
+ }
+ stage='incomplete';
+ assert.equal(await update(),'redundant');
+ await page.context().setOffline(true);
+ await page.reload();
+ await page.locator('#quick-sale').waitFor();
+ assert.deepEqual(await page.evaluate(async()=>[...(await caches.keys())].sort()),['another-app','shopx-desk:/:first']);
+ await page.context().setOffline(false);
+ stage='next';
+ assert.equal(await update(),'installed');
+ await page.getByText(/Update ready/).waitFor();
+ const next=await page.context().newPage();next.setDefaultTimeout(7000);
+ await page.close();
+ // Wait until the last controlled tab has actually been released before
+ // navigating again; immediately opening a client can keep the old worker alive.
+ const timeout=setTimeout(()=>activated.reject(new Error('New release did not activate')),10000);
+ try {await activated.promise;} finally {clearTimeout(timeout);}
+ await next.goto(url);
+ await next.getByText('Ready offline').waitFor();
+ await next.waitForFunction(async()=>!(await caches.keys()).includes('shopx-desk:/:first'));
+ assert.deepEqual(await next.evaluate(async()=>[...(await caches.keys())].sort()),['another-app','shopx-desk:/:next']);
+});

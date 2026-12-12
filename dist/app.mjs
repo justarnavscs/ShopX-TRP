@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 import {METHODS,PERMISSIONS,accountKeys,money,today,id,initializeMoneyCore,moneyEngine,requireThat,blank,priced,outstanding,billStatus,stockState,balances,dateOffset,validateBackup,validDate,toCount,cashMovement} from './core.mjs';
 import {localRequest,pickCompany,newCompany,importCompany} from './local.mjs';
+import {counterView} from './counter-ui.mjs';
+import {matchCode,validProductPhoto,productThumbnail} from './counter.mjs';
 import {amountDue,aging,report} from './erp.mjs';
 import {drive,loadIdentity,connectDrive,disconnectDrive,driveConnected,driveClientIdKey,validClientId,sealBackup,unsealBackup} from './drive.mjs';
 import {ledgerIndex,ledgerName,centreName} from './books.mjs';
@@ -83,6 +85,21 @@ const optionsForMethod = (allowAccount=false,selected='') => [...METHODS,...(all
 let state, storageError = '', role = '', cart = new Map(), posSearch = '', receiptMode = 'sale', orderToBill = '', queryPage = '', noticeTimer;
 let checkoutDraft = {};
 const dialog = $('dialog');
+let categoryFilter='', pendingCounterCode='';
+const counterScanner=counterView({
+  showDialog:openDialog, closeDialog, getProducts:()=>state.products, canEdit:canAddProduct,
+  changeQuantity:(id,quantity)=>{changeCart(id,quantity);render();},
+  addProduct:barcode=>productDialog(null,barcode),
+  basket:()=>cartRows().map(r=>{
+    const p=state.products.find(x=>x.id===r.id);
+    return {id:r.id,name:p?.name||'Unavailable product',count:r.quantity,unit:p?.price||0};
+  }).reverse(),
+  describeBasket:()=>{
+    try{return basketCount()+' · '+money(basketPrice().total);}
+    catch{return basketCount();}
+  },
+  escape:esc,money,onClose:()=>document.querySelector('[data-action="counter-scan"]')?.focus()
+});
 let access = null, pendingWrite = null, working = false;
 let company={id:'',sample:false}, companyList=[];
 state = {...blank(),members:[]};
@@ -106,12 +123,12 @@ async function refresh() {
     }
     render();
   } catch (error) {
-    if ([401,403].includes(error.status)) {
+    if (access) {
       access=null;
       state={...blank(),members:[]};
       if (dialog.open) closeDialog();
     }
-    storageError=error.status?error.message:'Unable to open this browser’s data. Try refreshing.';
+    storageError=(error.status?error.message:'Unable to open this browser’s data.')+' Do not clear site data. Retry in this same browser profile.';
     render();
   }
 }
@@ -128,15 +145,14 @@ async function update(route,type,payload) {
     let response;
     try { response=await request('./api/commands',envelope); }
     catch (error) {
-      if (error.status&&error.status<500) throw error;
+      if (error.status) throw error;
       response=await request('./api/commands',envelope);
     }
     state=response.workspace; access=response.access; storageError=''; pendingWrite=null;
     return response.result;
   } catch (error) {
-    if (error.status&&error.status<500) pendingWrite=null;
-    if (!error.status||error.status>=500) throw new Error('The result is uncertain. Retry the same action to check before entering it again.');
-    throw error;
+    if (error.status) { pendingWrite=null;throw error; }
+    throw new Error('The result is uncertain. Retry the same action to check before entering it again.');
   } finally { working=false; }
 }
 async function query(data) { return (await request('./api/query',JSON.stringify(data))).result; }
@@ -147,11 +163,14 @@ function toast(message) {
   noticeTimer = setTimeout(()=>{$('toast').hidden=true;},4200);
 }
 function openDialog(label,html) {
+  counterScanner.dismiss();
+  delete document.body.dataset.shopxRoll;
   $('dialog-body').innerHTML = '<header class="dialog-head"><h2 id="dialog-title">'+esc(label)+'</h2><button type="button" class="icon-button no-print" data-action="close" aria-label="Close dialog">'+icon('close')+'</button></header>'+html;
   if (!dialog.open) dialog.showModal();
 }
 function closeDialog() { if (dialog.open) dialog.close(); }
-dialog.addEventListener('close',()=>{ if (!dialog.open) $('dialog-body').replaceChildren(); });
+dialog.addEventListener('close',()=>{ if (!dialog.open) {pendingBackup=null;lockedBackup='';counterScanner.closed();delete document.body.dataset.shopxRoll;$('dialog-body').replaceChildren();} });
+window.addEventListener('afterprint',()=>delete document.body.dataset.shopxRoll);
 function route() {
   const request = location.hash.slice(1).split('/')[0] || 'overview';
   return Object.hasOwn(names,request)?request:'overview';
@@ -163,11 +182,16 @@ function showNav(open) {
   $('menu').setAttribute('aria-expanded',String(open));
   document.querySelector('.workspace').inert=open;
   if (open) $('close-menu').focus();
+  document.querySelector('.skip').inert=open;
 }
 $('menu').innerHTML=icon('menu');
 $('close-menu').innerHTML=icon('close');
 $('close-menu').addEventListener('click',()=>{showNav(false);$('menu').focus();});
 compactLayout.addEventListener('change',e=>{ if (!e.matches) showNav(false); });
+$('sidebar').addEventListener('click',e=>{
+  const link=e.target.closest('a');
+  if(link&&compactLayout.matches&&link.hash===location.hash){showNav(false);$('content').focus();}
+});
 $('quick-find-icon').innerHTML=icon('search');
 $('quick-find').addEventListener('click',openQuickFind);
 $('menu').addEventListener('click',()=>showNav(!$('sidebar').classList.contains('open')));
@@ -184,7 +208,7 @@ function paintNavigation(page) {
   $('company-picker').hidden=!access;
   $('company-picker').disabled=!!role;
   const connected=!!access&&!storageError;
-  $('environment').textContent=connected?'Device storage':'Loading storage';
+  $('environment').textContent=connected?'Device storage':storageError?'Storage unavailable':'Loading storage';
   $('environment').dataset.connected=String(connected);
   $('quick-sale').hidden=!allowed('pos');
   $('quick-sale').innerHTML=icon('plus')+'New sale';
@@ -273,10 +297,16 @@ function overview() {
     '<div class="layout-gap">'+recent+'</div>';
 }
 function cartRows() { return [...cart].map(([id,quantity])=>({id,quantity})); }
+function productCategories() {
+  return [...new Set(state.products.filter(p=>!p.archived&&p.category).map(p=>p.category))].sort((a,b)=>a.localeCompare(b));
+}
 function productButtons() {
   const query=posSearch.trim().toLowerCase();
-  const items=state.products.filter(p=>!p.archived&&[p.name,p.sku,p.barcode].some(v=>v.toLowerCase().includes(query)));
-  return items.length?items.map(p=>'<button class="product" type="button" data-action="add-cart" data-id="'+p.id+'"'+(receiptMode==='sale'&&(!p.stock||orderToBill)?' disabled':'')+'><b>'+esc(p.name)+'</b><small>'+esc(p.sku)+' · '+qty(p.stock)+' in stock</small><span class="product-price">'+money(p.price)+'</span></button>').join(''):'<div class="catalogue-empty">'+empty(state.products.length?'No matching products.':'No active products yet.'+(allowed('inventory')?' Open Inventory to add one.':''))+'</div>';
+  const items=state.products.filter(p=>!p.archived&&(!categoryFilter||p.category===categoryFilter)&&[p.name,p.sku,p.barcode,p.category||''].some(v=>v.toLowerCase().includes(query)));
+  return items.length?items.map(p=>'<button class="product counter-product" type="button" data-action="add-cart" data-id="'+esc(p.id)+'"'+(receiptMode==='sale'&&(!p.stock||orderToBill)?' disabled':'')+'>'+
+    (validProductPhoto(p.photo)?'<img class="counter-photo" alt="" width="96" height="96" loading="lazy" src="'+esc(p.photo)+'">':'')+
+    '<b>'+esc(p.name)+'</b><small>'+esc(p.sku)+' · '+qty(p.stock)+' in stock</small><span class="product-price">'+money(p.price)+'</span></button>').join(''):
+    '<div class="catalogue-empty">'+empty(state.products.length?'No matching products.':'No active products yet.'+(allowed('inventory')?' Open Inventory to add one.':''))+'</div>';
 }
 function basketSubtotals(breakdown) {
   return (breakdown.discount?totalRow('Items before discount',breakdown.net+breakdown.discount)+totalRow('Discount',-breakdown.discount):'')+
@@ -325,12 +355,15 @@ function basket() {
     '<div class="layout-gap">'+form(type,formFields+discounts,type==='order'?'Save open order':'Issue receipt')+'</div>';
 }
 function pos() {
+  if(categoryFilter&&!productCategories().includes(categoryFilter))categoryFilter='';
   const labels={sale:'Current sale',order:'Order details'};
   const info=orderToBill?notice('Fulfilling '+esc(orderToBill)+' at its original quoted price.'):'';
   return title('Point of sale','Find products, scan a barcode and issue a receipt.',
-    actions([button(receiptMode==='sale'?'Build an order':'Back to sale','toggle-mode',{disabled:!allowed('orders')}),button('Clear basket','clear-cart',{disabled:!cart.size})]))+
+    actions([button('Scan items','counter-scan',{kind:'primary',disabled:!!orderToBill}),button(receiptMode==='sale'?'Build an order':'Back to sale','toggle-mode',{disabled:!allowed('orders')}),button('Clear basket','clear-cart',{disabled:!cart.size})]))+
     '<div class="grid">'+panel(panelHead('Product catalogue','Prices exclude per-item tax.')+
       toolbar('<input id="pos-search" type="search" aria-label="Search products or scan a barcode" placeholder="Search product, SKU or scan barcode" value="'+esc(posSearch)+'">')+
+      (productCategories().length?'<div class="counter-category-strip" aria-label="Catalogue categories" role="group">'+[['','All'],...productCategories().map(c=>[c,c])].map(([key,label])=>
+        '<button type="button" class="button flat counter-category" data-action="counter-category" data-id="'+esc(key)+'" aria-pressed="'+String(categoryFilter===key)+'">'+esc(label)+'</button>').join('')+'</div>':'')+
       '<div id="catalogue" class="product-grid">'+productButtons()+'</div>')+
       panel(panelHead(labels[receiptMode],'<span id="basket-count">'+basketCount()+'</span>')+info+basket())+'</div>';
 }
@@ -342,7 +375,7 @@ function searchBox(key,placeholder) {
   return '<input type="search" data-filter="'+key+'" aria-label="'+placeholder+'" placeholder="'+placeholder+'" value="'+esc(filters[key])+'">';
 }
 function inventoryRows() {
-  const rows=searchable(state.products,['name','sku','barcode'],filters.products).filter(p=>
+  const rows=searchable(state.products,['name','sku','barcode','category'],filters.products).filter(p=>
     !views.products || (views.products==='low' ? !p.archived&&p.stock<=p.reorder : stockState(p)===views.products));
   return table(['Product','SKU','~Stock','~Unit price','~Stock value','Status','Actions'],
     rows.map(p=>cell('<strong>'+esc(p.name)+'</strong>'+(p.barcode?'<div class="subtle">'+esc(p.barcode)+'</div>':''))+
@@ -454,12 +487,15 @@ function settings() {
       form('store',panelGrid([field('Store name',input('name',{value:state.store.name,required:true})),
         field('Tax registration ID',input('taxId',{value:state.store.taxId,max:40})),field('Address',input('address',{value:state.store.address,max:300})),
         field('Tax label',input('taxLabel',{value:state.store.taxLabel,required:true,max:24}))]),'Save store profile'))+
+    panel(panelHead('Offline and storage')+
+      '<p class="subtle">On a regular browser profile, wait for “Ready offline” below before disconnecting. Browser storage is not a backup. Private tabs can lose data when closed.</p>'+
+      button('Request persistent storage','persist-storage')+'<p id="persist-status" class="subtle" role="status"></p>')+
     panel(panelHead('Backups and migration')+
-      notice('Download a local copy or encrypt a backup before sending it to Google Drive.')+
-      '<div class="layout-gap">'+actions([button('Download backup','backup',{icon:'download'}),button('Google Drive backups','drive-open'),
+      notice('Download a plain JSON backup or protect a copy with a passphrase. Local encryption does not require Google.')+
+      '<div class="layout-gap">'+actions([button('Download backup','backup',{icon:'download'}),button('Encrypted backup','encrypted-backup'),button('Google Drive backups','drive-open'),
       ...(legacy?[button('Download old browser records','legacy-backup',{icon:'download'})]:[])])+'</div>'+
       '<div class="layout-gap">'+form('restore',field('Import as a new company',input('backup',{type:'file',required:true,extra:'accept=".json,application/json"'}),
-        'Choose a ShopX backup. A restore adds a separate company.'),'Review backup')+'</div>')+
+        'Choose a plain or encrypted backup. A restore adds a separate company.'),'Review backup')+'</div>')+
     panel(panelHead('Local role previews','Choose which modules a role can open.',button('Add role','new-role',{kind:'primary',icon:'plus'}))+
       notice('Role previews are workflow layouts. People who share this browser profile can leave a preview.')+
       '<div class="layout-gap">'+table(['Role','Visible modules','Actions'],roleRows)+'</div>')+
@@ -473,16 +509,17 @@ function privacy() {
   return title('Privacy policy','How ShopX uses information on this device.')+panel('<div class="prose">'+
     '<h2>Storage</h2><p>ShopX keeps company details, parties, stock, orders, ledgers, receipts, bank statements and audit history in this browser’s IndexedDB. The hosted app serves the application files. It does not receive your accounting records.</p>'+
     '<h2>Access</h2><p>There is no account sign-in. Profiles on the same device keep separate browser databases. Anyone who can open this browser profile can use the records. Role previews are intended for configuring the interface.</p>'+
-    '<h2>Exports and sharing</h2><p>Backup and CSV files, downloaded receipts and printed reports can contain personal information. Choosing Google Drive loads Google authorization and stores your encrypted backup in your Google account. ShopX keeps the Drive access token in memory. Opening a WhatsApp draft passes its previewed message to WhatsApp.</p>'+
+    '<h2>Barcode camera</h2><p>Camera use starts only on request. ShopX decodes frames on this device. Product photos are saved as small JPEG thumbnails in company records and backups.</p><h2>Exports and sharing</h2><p>Backup and CSV files, downloaded receipts and printed reports can contain personal information. Choosing Google Drive loads Google authorization and stores your encrypted backup in your Google account. ShopX keeps the Drive access token in memory. Opening a WhatsApp draft passes its previewed message to WhatsApp.</p>'+
     '<h2>Retention</h2><p>Data stays with this browser profile until you clear its site data. Export backups regularly and store them securely. Clearing browser data does not remove copies that you downloaded or shared.</p></div>');
 }
 function about() {
   return title('About ShopX','Trade Referencing Prototype')+panel('<div class="prose">'+
     '<h2>Retail operations</h2><p>ShopX covers billing, purchases, stock, vouchers, returns and double-entry reporting across separate companies. Amounts use INR and dates use India Standard Time. The browser calculation engine is '+moneyEngine()+'.</p>'+
     '<h2>Receipt and tax scope</h2><p>Receipts include configurable line tax and an optional store tax ID. Statutory GST invoices, e-invoicing and filing require additional workflows. Payment methods record payments received elsewhere.</p>'+
-    '<h2>Licensing</h2><p>ShopX source is offered under your choice of <a href="./MIT.txt">MIT</a> or <a href="./Apache-2.0.txt">Apache License 2.0</a>.</p>'+
+    '<h2>Licensing</h2><p>ShopX source is offered under your choice of <a href="./MIT.txt">MIT</a> or <a href="./Apache-2.0.txt">Apache License 2.0</a>. The bundled ZXing barcode reader uses the <a href="./zxing-counter-LICENSE.txt">Apache License 2.0</a>.</p>'+
+    '<h2>Install and use offline</h2><p>Use a regular browser window. Wait for “Ready offline” in the footer, then use Install app or Add to Home Screen where available. If you see a different company list after installation, go back to the original browser and export an encrypted backup from Settings. Import that file into the installed app. These copies do not sync.</p>'+
     '<h2>Appearance</h2><p>Change how surfaces look on this browser.</p>'+button(document.documentElement.dataset.appearance==='solid'?'Use liquid glass':'Reduce transparency','appearance')+
-    '<h2>Keyboard and barcode support</h2><p>Press <kbd>/</kbd> to find a screen. Use Tab to move between controls and Escape to close a dialog. A keyboard-wedge barcode scanner can type a product barcode and press Enter in the point-of-sale search field.</p></div>')+featureGuide();
+    '<h2>Keyboard and barcode support</h2><p>Press <kbd>/</kbd> to find a screen. Use Tab to move between controls and Escape to close a dialog. In Point of sale, choose Scan items to use your camera or type a barcode. A handheld scanner can also type into the POS search box. Receipt print sizes use your system print dialog.</p></div>')+featureGuide();
 }
 function sourceButton(ref) {
   if(allowed('vouchers')&&state.vouchers.some(v=>v.id===ref))return button('Open voucher','view-voucher',{id:ref});
@@ -548,17 +585,26 @@ dialog.addEventListener('click',e=>{
   if (e.target.closest('.command-list [data-action="ledger-open"]')) closeDialog();
 });
 
-function productDialog(p) {
+function canAddProduct(){
+  return allowed('inventory');
+}
+function productDialog(p,prefill='') {
+  if(!p&&prefill)requireThat(canAddProduct(),'Adding products is restricted for your role.');
+  pendingCounterCode=prefill;
   const fields=panelGrid([
     field('Product name',input('name',{value:p?.name,required:true})),
-    field('SKU',input('sku',{value:p?.sku,required:true,max:32})),
-    field('Barcode',input('barcode',{value:p?.barcode,max:48}),'Optional scanner code'),
+    field('SKU',input('sku',{value:p?.sku||(/^[A-Za-z0-9._-]{1,32}$/.test(prefill)?prefill.toUpperCase():''),required:true,max:32})),
+    field('Barcode',input('barcode',{value:p?.barcode||prefill,max:48}),'Optional scanner code'),
+    field('Category',input('category',{value:p?.category,max:40}),'Optional catalogue filter.'),
+    field('Product photo',input('photoFile',{type:'file',extra:'accept="image/jpeg,image/png,image/webp"'}),'Optional. Saved as a small JPEG thumbnail.'),
+    ...(validProductPhoto(p?.photo)?[field('Remove existing photo','<input type="checkbox" name="removePhoto">')]:[]),
     field('Unit price (₹)',decimal('price',asRupees(p?.price||0))),
     field('Tax rate (%)',decimal('tax',asRupees(p?.tax||0))),
     field('Reorder at (units)',quantity('reorder',p?.reorder??'5')),
     ...(p?[]:[field('Opening stock',quantity('stock')),field('Opening unit cost (₹)',decimal('cost'))])
   ]);
-  openDialog(p?'Edit product':'Add product',form('product',fields,p?'Save changes':'Add product',p?.id)+
+  openDialog(p?'Edit product':'Add product',(prefill?notice('The barcode is prefilled. Your current bill stays open.'):'')+form('product',fields,p?'Save changes':'Add product',p?.id)+
+    (prefill?'<div class="layout-gap">'+button('Back to scanner','counter-scan',{id:prefill})+'</div>':'')+
     (p?'<div class="layout-gap">'+button(p.archived?'Restore product':'Archive product','archive',{id:p.id,kind:p.archived?'':'danger',disabled:!p.archived&&p.stock>0})+
       (!p.archived&&p.stock>0?'<p class="subtle">Products with stock can be archived after their quantity reaches zero.</p>':'')+'</div>':''));
 }
@@ -583,7 +629,7 @@ function receiptDetails(bill) {
     (bill.party?.gstin?'<div><dt>Customer GSTIN</dt><dd>'+esc(bill.party.gstin)+'</dd></div>':'')+
     (bill.party?.address?'<div><dt>Customer address</dt><dd>'+esc(bill.party.address)+'</dd></div>':'')+
     '<div><dt>Status</dt><dd>'+statusPill(billStatus(bill))+'</dd></div></dl>';
-  const controls=[button('Print / save PDF','print',{icon:'print'}),button('Download text','bill-text',{id:bill.id,icon:'download'})];
+  const controls=[button('Print / save PDF','print',{icon:'print'}),button('Print 58 mm','print-roll',{id:'58'}),button('Print 80 mm','print-roll',{id:'80'}),button('Download text','bill-text',{id:bill.id,icon:'download'})];
   if (!bill.demo&&!bill.voided&&allowed('whatsapp')) controls.push(button('Prepare WhatsApp draft','bill-draft',{id:bill.id}));
   if (manage&&!bill.voided) {
     if (outstanding(bill)>0) controls.push(button('Record payment','payment',{id:bill.id,kind:'primary'}));
@@ -601,7 +647,8 @@ function receiptDetails(bill) {
     (manage?noteTable(state.creditNotes.filter(n=>n.billId===bill.id),true):'')+
     (bill.payments.length?table(['Payment date','Method','~Amount'],bill.payments.map(p=>cell(formatted(p.date))+cell(esc(p.method))+numeric(money(p.amount)))):'')+
     '<div class="notice">Verification code <strong>'+esc(bill.code)+'</strong><br>Verification phrase <strong>'+esc(bill.phrase)+'</strong></div>'+
-    '<div class="no-print">'+actions(controls)+'</div></div>');
+    '<div class="no-print">'+actions(controls)+'</div></div>'+
+    '<article class="counter-roll" aria-hidden="true">'+receiptText(bill).split('\n').map(line=>'<p>'+esc(line)+'</p>').join('')+'</article>');
 }
 function receiptText(bill) {
   return [
@@ -642,7 +689,7 @@ function changeCart(productId, step) {
 function focusAfterRender(action, target) {
   [...document.querySelectorAll('[data-action="'+action+'"]')].find(b=>b.dataset.id===target)?.focus();
 }
-function clearCart() { cart.clear(); checkoutDraft={}; orderToBill=''; posSearch=''; receiptMode='sale'; }
+function clearCart() { cart.clear(); checkoutDraft={}; orderToBill=''; posSearch=''; categoryFilter=''; pendingCounterCode=''; receiptMode='sale'; }
 function paymentDialog(bill) {
   permitted('accounting');
   openDialog('Record payment · '+bill.id,notice('Balance due '+money(outstanding(bill)))+'<div class="layout-gap">'+form('payment',
@@ -717,8 +764,17 @@ function shareDraft(reply) {
 }
 const formHandlers = {
   ...expert.forms,
-  async product(data,element) {
+  async product({photoFile,removePhoto,...data},element) {
+    if(photoFile?.size) data.photo=await productThumbnail(photoFile);
+    else if(removePhoto==='on')data.photo='';
+    const code=pendingCounterCode;
     await update('inventory','product',{...data,id:element.dataset.id});
+    if(code&&route()==='pos'){
+      pendingCounterCode=''; posSearch=''; categoryFilter='';
+      render();counterScanner.open(code);
+      toast('Product saved. Scan or type the code to add it to the bill.');
+      return;
+    }
     return 'Product saved.';
   },
   async stock(data,element) {
@@ -825,6 +881,20 @@ const formHandlers = {
     try {localStorage.setItem(driveClientIdKey,client);} catch {}
     await driveDialog();
   },
+  async 'save-encrypted'(data) {
+    permitted('settings');
+    requireThat(!storageError&&data.pass===data.confirm,'Check that the passphrases match.');
+    const sealed=await sealBackup(state,data.pass);
+    download('shopx-encrypted-'+today()+'.json',sealed,'application/json');
+    return 'Keep your passphrase separately from the backup.';
+  },
+  async 'unlock-local'(data) {
+    permitted('settings');
+    const raw=lockedBackup;
+    requireThat(raw,'Choose the backup again.');
+    const imported=await unsealBackup(raw,data.pass);
+    if(lockedBackup===raw&&dialog.open)reviewBackup(imported);
+  },
   async 'drive-save'(data) {
     permitted('settings');
     requireThat(data.pass===data.confirm,'The passphrases do not match.');
@@ -847,18 +917,30 @@ const formHandlers = {
   },
   async restore(data) {
     permitted('settings');
-    requireThat(data.backup?.size>0&&data.backup.size<=20_000_000,'Choose a nonempty ShopX JSON backup under 20 MB.');
+    requireThat(data.backup?.size>0&&data.backup.size<=30_000_000,'Choose a nonempty ShopX JSON file up to 30 MB.');
+    const raw=await data.backup.text();
     let imported;
-    try { imported=validateBackup(JSON.parse(await data.backup.text())); }
-    catch { throw new Error('This file is not a valid ShopX backup. The workspace was preserved.'); }
-    requireThat(!imported.demo,'Choose a backup from a live store.');
-    openDialog('Confirm workspace import',
-      notice(esc(imported.store.name)+' · '+qty(imported.products.length)+' products · '+qty(imported.invoices.length)+' receipts. This opens as a new company.')+
-      '<p class="notice error" data-error role="alert"></p><div class="layout-gap">'+button('Import this backup','restore-confirm',{kind:'primary'})+'</div>');
-    pendingBackup=imported;
+    try {imported=JSON.parse(raw);}
+    catch {throw new Error('This file is not a valid ShopX backup. The workspace was preserved.');}
+    if(imported?.format==='shopx-drive-backup-v1'){
+      lockedBackup=raw;
+      openDialog('Unlock local backup',form('unlock-local',field('Backup passphrase',
+        input('pass',{type:'password',required:true,max:256,extra:'autocomplete="off"'})),'Review encrypted backup'));
+      return;
+    }
+    reviewBackup(imported);
   }
 };
-let pendingBackup=null, pendingClose='';
+let pendingBackup=null, lockedBackup='', pendingClose='';
+function reviewBackup(imported){
+  validateBackup(imported);
+  requireThat(!imported.demo,'Choose a backup from a live store.');
+  openDialog('Confirm workspace import',
+    notice(esc(imported.store.name)+' · '+qty(imported.products.length)+(imported.products.length===1?' product':' products')+' · '+qty(imported.invoices.length)+(imported.invoices.length===1?' receipt':' receipts')+'. This opens as a new company.')+
+    '<p class="notice error" data-error role="alert"></p><div class="layout-gap">'+button('Import this backup','restore-confirm',{kind:'primary'})+'</div>');
+  pendingBackup=imported;
+  lockedBackup='';
+}
 function purchaseInput(el) {
   return [...el.querySelectorAll('#purchase-lines fieldset')].map(line=>{
     const values=Object.fromEntries([...line.querySelectorAll('input,select')].map(el=>[el.name,el.value]));
@@ -940,6 +1022,12 @@ document.addEventListener('change',e=>{
   }
 });
 document.addEventListener('keydown',e=>{
+  if(!dialog.open&&$('sidebar').classList.contains('open')&&e.key==='Tab'){
+    const items=[...$('sidebar').querySelectorAll('a[href],button:not(:disabled)')].filter(el=>el.getClientRects().length);
+    if(e.shiftKey&&document.activeElement===items[0]){e.preventDefault();items.at(-1)?.focus();}
+    else if(!e.shiftKey&&document.activeElement===items.at(-1)){e.preventDefault();items[0]?.focus();}
+    return;
+  }
   if (e.key==='/'&&!dialog.open&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.target.closest('input,textarea,select,[contenteditable]')) {
     e.preventDefault();
     openQuickFind();
@@ -954,19 +1042,39 @@ document.addEventListener('keydown',e=>{
     document.querySelector('[data-quantity="'+e.target.dataset.quantity+'"]')?.focus();
   }
   if (e.key==='Escape'&&$('sidebar').classList.contains('open')) { showNav(false); $('menu').focus(); }
-  if (e.key==='Enter'&&e.target.id==='pos-search') {
+  if (!e.isComposing&&e.key==='Enter'&&e.target.id==='pos-search') {
     e.preventDefault();
-    const code=posSearch.trim().toUpperCase();
-    const p=state.products.find(p=>!p.archived&&(p.barcode.toUpperCase()===code||p.sku===code));
-    if (!p||!code) return;
-    try { changeCart(p.id,1); posSearch=''; render(); $('pos-search').focus(); }
+    const code=posSearch.trim();
+    if(!code||orderToBill) return;
+    const result=matchCode(state.products,code);
+    if(result.status!=='found'){
+      if(result.status==='unknown'&&!state.products.some(p=>!p.archived&&p.name.toLowerCase().includes(code.toLowerCase())))counterScanner.open(result.code);
+      else if(result.status==='ambiguous')toast('This code matches multiple products. Review Inventory.');
+      else if(result.status==='archived')toast('This product is archived.');
+      return;
+    }
+    try { changeCart(result.product.id,1); posSearch=''; categoryFilter=''; render(); $('pos-search').focus(); }
     catch (err) { toast(err.message); }
   }
 });
 const uiActions = {
+  'counter-scan'(code){
+    permitted('pos');requireThat(!orderToBill,'The contents of a quoted order are fixed.');
+    pendingCounterCode='';counterScanner.open(code);
+  },
+  'counter-category'(key){
+    permitted('pos');categoryFilter=key;
+    for(const button of document.querySelectorAll('[data-action="counter-category"]'))button.setAttribute('aria-pressed',String(button.dataset.id===key));
+    $('catalogue').innerHTML=productButtons();
+  },
+  'print-roll'(width){
+    if(!['58','80'].includes(width)||!dialog.querySelector('.counter-roll'))return;
+    document.body.dataset.shopxRoll=width;
+    window.print();
+  },
   ...expert.triggers,
   close:closeDialog,
-  print:()=>window.print(),
+  print:()=>{delete document.body.dataset.shopxRoll;window.print();},
   companies:companyDialog,
   'drive-open':driveDialog,
   async 'drive-connect'() {
@@ -1087,10 +1195,27 @@ const uiActions = {
     csv('shopx-receipts.csv',[['receipt','date','customer','status','subtotal INR','tax INR','total INR','balance INR'],
       ...receiptsForReport().map(b=>[b.id,b.date,b.customer,billStatus(b),b.net/100,b.tax/100,b.total/100,b.voided?'':outstanding(b)/100])]);
   },
+  async 'persist-storage'(){
+    permitted('settings');
+    let saved=false;
+    try {saved=await navigator.storage?.persisted?.()||await navigator.storage?.persist?.();} catch {}
+    if($('persist-status'))$('persist-status').textContent=saved?
+      'Persistent storage granted. Clearing site data still removes records. Keep backups.':
+      'Persistent storage was not granted. Keep a separate backup after each shift.';
+  },
+  'encrypted-backup'(){
+    permitted('settings');
+    openDialog('Encrypted local backup',notice('Choose a unique passphrase of at least 12 characters. It cannot be recovered.')+
+      form('save-encrypted',panelGrid(['Backup passphrase','Confirm passphrase'].map((label,i)=>
+        field(label,input(i?'confirm':'pass',{type:'password',required:true,max:256,extra:'minlength="12" autocomplete="new-password"'})))),
+        'Download encrypted backup'));
+  },
   backup() {
     permitted('settings');
     requireThat(!storageError,'The current workspace cannot be read for export.');
-    download('shopx-backup-'+today()+'.json',JSON.stringify(state,null,2),'application/json');
+    const raw=JSON.stringify(state);
+    if(new Blob([raw]).size>30_000_000)toast('This export exceeds the 30 MB in-app restore limit. Keep the file and use a larger-capacity restore tool.');
+    download('shopx-backup-'+today()+'.json',raw,'application/json');
   },
   'legacy-backup'() {
     permitted('settings');
@@ -1388,4 +1513,29 @@ applyRouteFilter();
 render();
 await refresh();
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(()=>{});
+async function prepareOffline(){
+  const label=$('offline-status');
+  function status(text,ready=false){
+    label.textContent=text;
+    label.dataset.ready=String(ready);
+  }
+  const unavailable=()=>status('Offline access unavailable. Reconnect and reopen ShopX.');
+  try {
+    const workers=navigator.serviceWorker;
+    if(!workers||!window.isSecureContext)return unavailable();
+    const registration=await workers.register('./sw.js',{updateViaCache:'none'});
+    function paint(){
+      if(registration.waiting&&registration.active)status('Update ready. Finish billing and close all ShopX windows.');
+      else if(registration.active?.state==='activated')status('Ready offline',true);
+      else if(!registration.installing&&!registration.active)unavailable();
+    }
+    const observe=()=>registration.installing?.addEventListener('statechange',paint);
+    registration.addEventListener('updatefound',observe);
+    workers.addEventListener('controllerchange',paint);
+    registration.active?.addEventListener('statechange',paint);
+    registration.waiting?.addEventListener('statechange',paint);
+    observe();paint();
+    workers.ready.then(paint).catch(unavailable);
+  } catch {unavailable();}
+}
+prepareOffline();

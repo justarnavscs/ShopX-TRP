@@ -25,7 +25,7 @@ async function derive(pass,salt) {
 }
 export async function sealBackup(workspace,pass) {
   const clear=encoder.encode(JSON.stringify(workspace));
-  if (clear.length>bytesLimit) throw new Error('This company exceeds the 20 MB Google Drive backup limit.');
+  if (clear.length>bytesLimit) throw new Error('This company exceeds the 20 MB encrypted backup limit. Download a plain backup and store it securely.');
   const salt=rnd(16), iv=rnd(12);
   const key=await derive(pass,salt);
   const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode(format)},key,clear));

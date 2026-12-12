@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
+import {validProductPhoto} from './counter.mjs';
 export const METHODS = ['Cash', 'UPI', 'Card', 'Bank transfer'];
 export const PERMISSIONS = ['Chart of accounts', 'Ledger explorer', 'Close review', 'Planning', 'Purchases', 'Parties', 'Reports', 'Vouchers', 'Overview', 'Point of sale', 'Inventory', 'Orders', 'Accounting', 'Bank feed', 'Verification', 'WhatsApp'];
 export const ACCOUNTS = ['Cash', 'Bank clearing', 'Accounts receivable', 'Inventory', 'Opening equity', 'Sales', 'Tax payable', 'Cost of goods sold', 'Stock adjustments', 'Operating expenses', 'Accounts payable', 'Input tax', 'Capital', 'Loans payable', 'Other assets', 'Other income', 'Purchase variance'];
@@ -8,8 +9,12 @@ const limit = 999_999_999_999_999;
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
 const rupee = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 });
 export const money = cents => rupee.format(cents===0?0:cents/100);
-export const today = () => dayFormat.format(new Date());
-export function dayFrom(iso) { return dayFormat.format(new Date(iso)); }
+// The order and separator for en-CA vary across OS locale data releases.
+export const today = () => dayFrom(Date.now());
+export function dayFrom(iso) {
+  const parts=Object.fromEntries(dayFormat.formatToParts(new Date(iso)).map(p=>[p.type,p.value]));
+  return parts.year+'-'+parts.month+'-'+parts.day;
+}
 export const instant = () => new Date().toISOString();
 export const id = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2,'0')).join('');
 export const requireThat = (ok, message) => { if (!ok) throw new Error(message); };
@@ -37,9 +42,15 @@ export function toCount(value, min = 0) {
 let rustRatio, rustPosting, rustReturn;
 export async function initializeMoneyCore() {
   try {
-    const response = await fetch(new URL('./shopx-money.wasm', import.meta.url));
-    if (!response.ok) return;
-    const {instance} = await WebAssembly.instantiate(await response.arrayBuffer());
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),4500);
+    let bytes;
+    try {
+      const response=await fetch(new URL('./shopx-money.wasm',import.meta.url),{signal:controller.signal});
+      if(!response.ok)return;
+      bytes=await response.arrayBuffer();
+    } finally {clearTimeout(timeout);}
+    const {instance} = await WebAssembly.instantiate(bytes);
     const calculate = instance.exports.shopx_round_ratio;
     if (calculate(110n,500n,10000n) === 6n) {
       rustRatio = calculate;
@@ -90,6 +101,11 @@ export function saveProduct(s, input, productId = '', date = today()) {
     [p.sku, p.barcode.toUpperCase()].filter(Boolean).some(code => code === sku || code === barcode.toUpperCase())),
     'This SKU or barcode is already in use.');
   const fields = {sku,name,barcode, price:toCents(input.price), tax:toCents(input.tax), reorder:toCount(input.reorder)};
+  if (Object.hasOwn(input,'category')) fields.category=clean(input.category,40);
+  if (Object.hasOwn(input,'photo')) {
+    requireThat(input.photo===''||validProductPhoto(input.photo),'The product thumbnail is invalid or too large.');
+    fields.photo=input.photo;
+  }
   requireThat(fields.tax <= 10000, 'Tax must be between 0% and 100%.');
   const current = s.products.find(p => p.id === productId);
   if (current) {
@@ -128,6 +144,23 @@ export function adjustStock(s, productId, input) {
   }
   event(s,'Adjusted stock',p.sku,reason);
 }
+// Largest-remainder apportionment. Truncate exact fractional shares, then
+// assign the leftover paise by remainder. Unique SKU breaks ties, not scan order.
+export function apportionPaise(amount, rows) {
+  if (!amount) return rows.map(()=>0);
+  const whole=BigInt(rows.reduce((n,row)=>n+row.gross,0)), target=BigInt(amount);
+  let left=amount;
+  const shares=rows.map(({sku,gross},i)=>{
+    const scaled=target*BigInt(gross), units=Number(scaled/whole);
+    left-=units;
+    return {sku,i,units,remainder:scaled%whole};
+  });
+  shares.sort((a,b)=>a.remainder===b.remainder?(a.sku<b.sku?-1:a.sku>b.sku?1:a.i-b.i):a.remainder>b.remainder?-1:1);
+  for(let i=0;i<left;i++)shares[i].units++;
+  const out=[];
+  for(const x of shares)out[x.i]=x.units;
+  return out;
+}
 export function priced(s, cart, allowBacklog = false, input = {}) {
   requireThat(Array.isArray(cart) && cart.length > 0 && new Set(cart.map(line => line.id)).size === cart.length,'Add at least one product.');
   const rows = cart.map(line => {
@@ -144,10 +177,9 @@ export function priced(s, cart, allowBacklog = false, input = {}) {
   requireThat(percentage<=10000,'Percentage discount must be between 0 and 100.');
   const discount=roundRatio(gross,percentage,10000)+fixed;
   requireThat(discount<=gross,'The discount is greater than the item subtotal.');
-  let used=0;
-  return summarize(rows.map(({gross:rowGross,...row})=>{
-    const amount=discount?returnShare(discount,used,rowGross,gross):0;
-    used+=rowGross;
+  const discounts=apportionPaise(discount,rows);
+  return summarize(rows.map(({gross:rowGross,...row},i)=>{
+    const amount=discounts[i];
     const net=rowGross-amount;
     return {...row,net,discount:amount,tax:roundRatio(net,row.rate,10000)};
   }));
@@ -344,7 +376,9 @@ const cashCountShape = c => object(c) && validDate(c.date) &&
   nonnegative(c.opening) && nonnegative(c.counted) &&
   Number.isSafeInteger(c.expected) && c.variance===c.counted-c.expected && Number.isSafeInteger(c.variance);
 const storeShape = s => object(s) && string(s.name,90) && !!s.name && string(s.address,300) && string(s.taxId,40) && string(s.taxLabel,24) && !!s.taxLabel;
-const productShape = p => object(p) && typeof p.id === 'string' && /^[a-f0-9]{24}$/.test(p.id) && /^([A-Z0-9][A-Z0-9._-]{0,31})$/.test(p.sku) && string(p.name,90) && !!p.name && string(p.barcode,48) && nonnegative(p.price) && integer(p.tax,0,10000) && integer(p.reorder,0,1000000) && integer(p.stock,0,1000000) && nonnegative(p.value) && (p.stock > 0 || !p.value) && typeof p.archived === 'boolean';
+const productShape = p => object(p) && typeof p.id === 'string' && /^[a-f0-9]{24}$/.test(p.id) && /^([A-Z0-9][A-Z0-9._-]{0,31})$/.test(p.sku) && string(p.name,90) && !!p.name && string(p.barcode,48) && nonnegative(p.price) && integer(p.tax,0,10000) && integer(p.reorder,0,1000000) && integer(p.stock,0,1000000) && nonnegative(p.value) && (p.stock > 0 || !p.value) && typeof p.archived === 'boolean' &&
+  (p.category===undefined||string(p.category,40)) &&
+  (p.photo===undefined||p.photo===''||validProductPhoto(p.photo));
 const rowShape = r => object(r) && string(r.id,32) && string(r.sku,32) && string(r.name,90) && integer(r.qty,1,1000000) && nonnegative(r.price) && integer(r.rate,0,10000) && nonnegative(r.net) && nonnegative(r.discount??0) && nonnegative(r.price * r.qty) && r.net + (r.discount??0) === r.price * r.qty && nonnegative(r.tax) && r.tax === roundRatio(r.net,r.rate,10000) && nonnegative(r.cost);
 function transactionShape(t, productIds) {
   if (!object(t) || !string(t.customer,90) || !validDate(t.date) || !list(t.rows,rowShape) || !t.rows.length || !unique(t.rows,'id') || !t.rows.every(r => productIds.has(r.id))) return false;
