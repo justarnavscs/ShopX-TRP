@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
-import {METHODS,PERMISSIONS,ACCOUNTS,money,today,id,initializeMoneyCore,moneyEngine,requireThat,blank,priced,outstanding,billStatus,stockState,balances,dateOffset,validateBackup,validDate,toCount,cashMovement} from './core.mjs';
+import {METHODS,PERMISSIONS,accountKeys,money,today,id,initializeMoneyCore,moneyEngine,requireThat,blank,priced,outstanding,billStatus,stockState,balances,dateOffset,validateBackup,validDate,toCount,cashMovement} from './core.mjs';
 import {localRequest,pickCompany,newCompany,importCompany} from './local.mjs';
-import {amountDue,aging,report,VOUCHER_TYPES,voucherAccounts} from './erp.mjs';
+import {amountDue,aging,report} from './erp.mjs';
 import {drive,loadIdentity,connectDrive,disconnectDrive,driveConnected,driveClientIdKey,validClientId,sealBackup,unsealBackup} from './drive.mjs';
+import {ledgerIndex,ledgerName,centreName} from './books.mjs';
+import {booksUi} from './books-ui.mjs';
 await initializeMoneyCore();
 const ICONS = {
   overview:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -27,8 +29,9 @@ const ICONS = {
 };
 const icon = key => '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + ICONS[key] + '</svg>';
 const links = [
-  ['Work',[['overview','Overview','overview'],['pos','Point of sale','pos'],['inventory','Inventory','inventory'],['orders','Orders','orders'],['purchases','Purchases','inventory'],['parties','Parties','accounts']]],
-  ['Finance',[['accounting','Accounting','accounts'],['bank','Bank feed','bank'],['vouchers','Vouchers','orders'],['reports','Reports','trend']]],
+  ['Books',[['overview','Overview','overview'],['vouchers','Vouchers','orders'],['chart','Chart of accounts','accounts'],['ledger','Ledger explorer','accounts'],['reports','Reports','trend']]],
+  ['Trade',[['pos','Point of sale','pos'],['orders','Orders','orders'],['purchases','Purchases','inventory'],['inventory','Inventory','inventory'],['parties','Parties','accounts']]],
+  ['Controls',[['accounting','Accounting','accounts'],['bank','Bank feed','bank'],['planning','Planning','trend'],['close','Close review','check']]],
   ['Workspace',[['verify','Verification','check'],['whatsapp','WhatsApp','chat'],['settings','Settings','settings']]]
 ];
 const names = Object.fromEntries(links.flatMap(([,rows])=>rows.map(([key,name])=>[key,name])).concat([['privacy','Privacy policy'],['about','About ShopX']]));
@@ -240,19 +243,30 @@ function overview() {
   ].filter(([path])=>allowed(path));
   const canSeeSales=allowed('accounting');
   const newBooks=!state.products.length&&!state.journal.length&&!state.orders.length;
-  const startActions=allowed('inventory')?link('Add your first product','inventory','', 'plus'):'';
-  const heroActions=newBooks?startActions:allowed('pos')?link('Open point of sale','pos','', 'pos'):
-    allowed('accounting')?link('Open accounting','accounting'):'';
+  const heroActions=actions([
+    ...(allowed('vouchers')?[button('Record a voucher','compose-voucher',{kind:'primary',icon:'plus'})]:[]),
+    ...(allowed('chart')?[link('Chart of accounts','chart')]:[]),
+    ...(allowed('pos')?[link('Point of sale','pos')]:[])
+  ]);
+  const payable=journal['Accounts payable'].credit-journal['Accounts payable'].debit;
+  const workflow=[
+    ['ledger','accounts','Ledger explorer','Follow opening balances down to their journals.'],
+    ['reports','trend','Financial statements','Review profit and loss, balance sheet, and ageing.'],
+    ['planning','date','Budgets and scenarios','Compare actuals with a plan before posting.'],
+    ['close','check','Close review','Reconcile control balances before locking a period.']
+  ].filter(([path])=>allowed(path));
   const recent=allowed('accounting')||allowed('pos')?panel(panelHead('Recent receipts','Latest issued receipts',allowed('accounting')?link('All receipts','accounting','flat'):'')+
     table(['Receipt','Customer','Date','Status','~Total'],billRows(state.invoices.slice(0,5)),'Your first receipt will appear here.')):'';
-  return title('Overview','Sales, stock and orders at a glance.',actions(['<div class="date-label">'+icon('date')+formatted(today())+'</div>',button('Refresh','refresh',{kind:'flat',icon:'refresh'})]))+
+  return title('Working desk','Accounting, trade and period controls.',actions(['<div class="date-label">'+icon('date')+formatted(today())+'</div>',button('Refresh','refresh',{kind:'flat',icon:'refresh'})]))+
     '<section class="hero"><div><h2>'+esc(state.store.name)+'</h2><p>'+
-    (newBooks?'Your books are empty. Add stock to start recording sales.':'Manage sales, stock and orders for this company.')+'</p></div>'+
+    (newBooks?'Start with a voucher, open the chart, or make a sale.':'Use today’s books, trade registers and control checks.')+'</p></div>'+
     '<div class="hero-actions">'+heroActions+'</div></section>'+
+    (workflow.length?'<div class="workflow-grid">'+workflow.map(([path,symbol,name,description])=>
+      '<a class="workflow-link" href="#'+path+'"><span class="queue-icon">'+icon(symbol)+'</span><div><strong>'+name+'</strong><small>'+description+'</small></div></a>').join('')+'</div>':'')+
     '<div class="metric-grid">'+(canSeeSales?metric('Sales today',money(sold),'Net of tax and reversals','trend')+
-    metric('Receivables',money(due),'Outstanding customer payments','accounts'):'')+
+    metric('Receivables',money(due),'Outstanding customer payments','accounts')+metric('Payables',money(payable),'Outstanding supplier payments','accounts'):'')+
     (allowed('orders')?metric('Open orders',qty(open),late?qty(late)+' overdue':'Awaiting fulfilment','orders'):'')+
-    (allowed('inventory')?metric('Low stock',qty(low),'Products at reorder level','alert','gold'):'')+'</div>'+
+    '</div>'+
     '<div class="grid">'+(canSeeSales?panel(panelHead('Sales activity',rangeDays===7?'Daily totals':'Totals in four-day groups',chartRange())+chart()):'')+
     panel(panelHead('Work queue','Items needing attention')+'<div class="queue-list">'+(tasks.length?tasks.map(([path,filter,symbol,label,description,value,tone])=>
       '<a class="queue-item" href="#'+path+'/'+filter+'"><span class="queue-icon">'+icon(symbol)+'</span><span><strong>'+label+'</strong><small>'+description+'</small></span>'+pill(qty(value),tone)+'</a>').join(''):empty('Your role has no work queues.'))+'</div>')+'</div>'+
@@ -265,7 +279,19 @@ function productButtons() {
   return items.length?items.map(p=>'<button class="product" type="button" data-action="add-cart" data-id="'+p.id+'"'+(receiptMode==='sale'&&(!p.stock||orderToBill)?' disabled':'')+'><b>'+esc(p.name)+'</b><small>'+esc(p.sku)+' · '+qty(p.stock)+' in stock</small><span class="product-price">'+money(p.price)+'</span></button>').join(''):'<div class="catalogue-empty">'+empty(state.products.length?'No matching products.':'No active products yet.'+(allowed('inventory')?' Open Inventory to add one.':''))+'</div>';
 }
 function basketSubtotals(breakdown) {
-  return totalRow('Subtotal',breakdown.net)+totalRow(esc(state.store.taxLabel),breakdown.tax)+totalRow('Total',breakdown.total,true);
+  return (breakdown.discount?totalRow('Items before discount',breakdown.net+breakdown.discount)+totalRow('Discount',-breakdown.discount):'')+
+    totalRow('Taxable subtotal',breakdown.net)+totalRow(esc(state.store.taxLabel),breakdown.tax)+totalRow('Total',breakdown.total,true);
+}
+function basketPrice() {
+  return priced(state,cartRows(),receiptMode==='order',checkoutDraft);
+}
+function syncBasketPrice(updated) {
+  for(const line of updated.rows){
+    const value=document.querySelector('[data-line-total="'+line.id+'"]');
+    if(value)value.textContent=money(line.net+line.tax);
+  }
+  const box=$('basket-totals');
+  if(box)box.innerHTML=basketSubtotals(updated);
 }
 function basketCount() {
   const units=sum(cartRows(),r=>r.quantity);
@@ -275,19 +301,28 @@ function basket() {
   const order=state.orders.find(o=>o.id===orderToBill);
   if (!cart.size) return empty('Add a product or scan its barcode to begin.');
   let breakdown;
-  try { breakdown=order||priced(state,cartRows(),receiptMode==='order'); } catch (error) { return notice(esc(error.message)); }
+  try {breakdown=order||basketPrice();}
+  catch(error) {
+    if(order)return notice(esc(error.message));
+    try {breakdown=priced(state,cartRows(),receiptMode==='order');} catch{return notice(esc(error.message));}
+  }
   const lines=breakdown.rows.map(r=>'<div class="cart-line"><div><strong>'+esc(r.name)+'</strong><br><small>'+money(r.price)+' each</small></div><div class="quantity">'+(order?qty(r.qty):
     '<button type="button" class="icon-button" data-action="less" data-id="'+r.id+'" aria-label="Remove one '+esc(r.name)+'">−</button><input type="text" inputmode="numeric" value="'+r.qty+'" data-quantity="'+r.id+'" aria-label="Quantity for '+esc(r.name)+'"><button type="button" class="icon-button" data-action="more" data-id="'+r.id+'" aria-label="Add one '+esc(r.name)+'">+</button>')+'</div><strong data-line-total="'+r.id+'">'+money(r.net+r.tax)+'</strong></div>').join('');
   const type=receiptMode==='order'?'order':'bill';
-  const fields = receiptMode==='order' ?
+  const formFields = receiptMode==='order' ?
     panelGrid([field('Customer',input('customer',{required:true,value:checkoutDraft.customer})),field('Due date',input('due',{type:'date',value:checkoutDraft.due}))])+
     field('Order note',input('note',{max:240,value:checkoutDraft.note})) :
     panelGrid([field('Customer',input('customer',{value:order?.customer||checkoutDraft.customer||'',placeholder:'Walk-in customer',extra:order?'readonly':''})),
       field('Payment method',select('method',optionsForMethod(true,checkoutDraft.method))),
       ...(!order&&state.parties?.some(p=>p.type!=='Supplier')?[field('Saved customer',select('partyId',partyOptions('Customer',checkoutDraft.partyId,true)))]:[]),
-      field('Payment due date',input('due',{type:'date',value:checkoutDraft.due}))]);
+      field('Payment due date',input('due',{type:'date',value:checkoutDraft.due})),
+      ...(state.costCentres?.length?[field('Cost centre',select('centre',opt('Unallocated','')+state.costCentres.map(c=>opt(c.name,c.id,c.id===checkoutDraft.centre)).join('')))]:[])]);
+  const discounts=order?'':panelGrid([
+    field('Percentage discount',decimal('discountPercent',checkoutDraft.discountPercent||'',false)),
+    field('Additional fixed discount (₹)',decimal('discountAmount',checkoutDraft.discountAmount||'',false))
+  ]);
   return '<div>'+lines+'</div><div class="layout-gap" id="basket-totals">'+basketSubtotals(breakdown)+'</div>'+
-    '<div class="layout-gap">'+form(type,fields,type==='order'?'Save open order':'Issue receipt')+'</div>';
+    '<div class="layout-gap">'+form(type,formFields+discounts,type==='order'?'Save open order':'Issue receipt')+'</div>';
 }
 function pos() {
   const labels={sale:'Current sale',order:'Order details'};
@@ -362,24 +397,24 @@ function periodFilters() {
 }
 function accounting() {
   const journal=state.journal.filter(j=>inReport(j.date)).sort((a,b)=>b.date.localeCompare(a.date));
-  const period=balances({journal}), runningBalance=balances(state,reportPeriod.through||'9999-12-31');
+  const period=balances({journal,ledgerAccounts:state.ledgerAccounts}), runningBalance=balances(state,reportPeriod.through||'9999-12-31');
   const net=(books,key)=>books[key].debit-books[key].credit;
-  const sales=-net(period,'Sales'), cogs=net(period,'Cost of goods sold'), expenses=net(period,'Operating expenses')+net(period,'Stock adjustments');
-  const running=ACCOUNTS.map(a=>({a,b:net(runningBalance,a)}));
+  const sales=-net(period,'Sales'), cogs=net(period,'Cost of goods sold');
+  const running=accountKeys(state).map(a=>({a,b:net(runningBalance,a)}));
   const periodLabel=reportPeriod.from||reportPeriod.through ?
     (reportPeriod.from?formatted(reportPeriod.from):'All earlier dates')+' to '+(reportPeriod.through?formatted(reportPeriod.through):'latest'):'All recorded dates';
   return title('Accounting','Review the ledger, reconcile cash and export reports.',actions([button('Count cash','count-cash'),button('Record expense','expense',{icon:'plus'}),button('Export journal','csv-journal',{kind:'primary',icon:'download'})]))+
     panel(panelHead('Reporting period',periodLabel)+periodFilters())+'<div class="layout-gap metric-grid">'+metric('Net sales',money(sales),'Selected period · excludes tax','trend')+metric('Gross profit',money(sales-cogs),'Selected period · excludes expenses','accounts')+
-    metric('Operating result',money(sales-cogs-expenses),'Selected period · after recorded expenses','pos')+
+    metric('Operating result',money(report(state,reportPeriod.from,reportPeriod.through||today()).profit),'Selected period · after recorded expenses','pos')+
     metric('Receivables',money(net(runningBalance,'Accounts receivable')),'Balance through the selected end date','accounts','gold')+'</div>'+
     panel(panelHead('Receipts','Status reflects the latest payment activity.',button('Export receipts','csv-receipts',{kind:'flat',icon:'download'}))+
       toolbar(searchBox('receipts','Search receipt, customer or code')+viewSelect('receipts','Receipt status',[['All receipts',''],['Balance due','due'],['Paid','Paid'],['Unpaid','Unpaid'],['Part paid','Part paid'],['Voided','Voided']]))+
       '<div id="filtered">'+receiptRows()+'</div>')+
     panel(panelHead('Cash counts','Variance between the drawer count and the expected amount.')+cashCounts())+
-    panel(panelHead('Trial balance',reportPeriod.through?'Through '+formatted(reportPeriod.through):'All recorded dates')+table(['Account','~Debit balance','~Credit balance'],running.map(({a,b})=>cell(esc(a))+numeric(b>0?money(b):'—')+numeric(b<0?money(-b):'—')).concat(
+    panel(panelHead('Trial balance',reportPeriod.through?'Through '+formatted(reportPeriod.through):'All recorded dates')+table(['Account','~Debit balance','~Credit balance'],running.map(({a,b})=>cell(allowed('ledger')?button(ledgerName(state,a),'ledger-open',{id:a,kind:'flat'}):esc(ledgerName(state,a)))+numeric(b>0?money(b):'—')+numeric(b<0?money(-b):'—')).concat(
       [cell('<strong>Total</strong>')+numeric('<strong>'+money(sum(running,r=>Math.max(0,r.b)))+'</strong>')+numeric('<strong>'+money(sum(running,r=>Math.max(0,-r.b)))+'</strong>')])))+
     panel(panelHead('General journal','Most recent 25 entries in the selected period')+table(['Date','Reference','Account','~Debit','~Credit'],
-      journal.slice(0,25).flatMap(j=>j.lines.map((l,index)=>cell(index?'':formatted(j.date))+cell(index?'':esc(j.type+' · '+j.ref))+cell(esc(l[0]))+numeric(l[1]?money(l[1]):'—')+numeric(l[2]?money(l[2]):'—')))));
+      journal.slice(0,25).flatMap(j=>j.lines.map((l,index)=>cell(index?'':formatted(j.date))+cell(index?'':button(j.type+' · '+j.ref,'source-entry',{id:j.id,kind:'flat'}))+cell(esc(ledgerName(state,l[0])))+numeric(l[1]?money(l[1]):'—')+numeric(l[2]?money(l[2]):'—')))));
 }
 function bankTable() {
   const rows=searchable(state.bank,['date','description','reference','match'],filters.bank).filter(r=>
@@ -449,7 +484,19 @@ function about() {
     '<h2>Appearance</h2><p>Change how surfaces look on this browser.</p>'+button(document.documentElement.dataset.appearance==='solid'?'Use liquid glass':'Reduce transparency','appearance')+
     '<h2>Keyboard and barcode support</h2><p>Press <kbd>/</kbd> to find a screen. Use Tab to move between controls and Escape to close a dialog. A keyboard-wedge barcode scanner can type a product barcode and press Enter in the point-of-sale search field.</p></div>')+featureGuide();
 }
-const pages={overview,pos,inventory,orders,accounting,bank,purchases:purchasesPage,parties:partiesPage,vouchers:vouchersPage,reports:reportsPage,verify:verification,whatsapp,settings,privacy,about};
+function sourceButton(ref) {
+  if(allowed('vouchers')&&state.vouchers.some(v=>v.id===ref))return button('Open voucher','view-voucher',{id:ref});
+  if((allowed('accounting')||allowed('pos'))&&state.invoices.some(v=>v.id===ref))return button('Open receipt','bill',{id:ref});
+  if(allowed('purchases')&&state.purchases.some(v=>v.id===ref))return button('Open purchase','purchase-view',{id:ref});
+  if((allowed('purchases')&&state.debitNotes.some(n=>n.id===ref))||
+    (allowed('accounting')&&state.creditNotes.some(n=>n.id===ref)))return button('Open return note','note-view',{id:ref});
+  return '';
+}
+const expert=booksUi({state:()=>state,period:()=>reportPeriod,allowed,permit:permitted,title,panel,heading:panelHead,actions,
+  button,link,pill,table,cell,numeric,moneyRow:totalRow,field,input,select,opt,decimal,form,fields:panelGrid,
+  notice,errorBox,formatted,escape:esc,dialog:openDialog,update,render,csv,openSource:sourceButton,notify:toast});
+const pages={overview,pos,inventory,orders,accounting,bank,purchases:purchasesPage,parties:partiesPage,
+  ...expert.pages,reports:reportsPage,verify:verification,whatsapp,settings,privacy,about};
 function render() {
   const page=route();
   paintNavigation(page);
@@ -477,16 +524,29 @@ function applyRouteFilter() {
 window.addEventListener('hashchange',()=>{closeDialog();showNav(false);applyRouteFilter();render();$('content').focus({preventScroll:true});window.scrollTo(0,0);});
 function quickLinks(term='') {
   const needle=term.trim().toLowerCase();
-  return [...links.flatMap(([,items])=>items),['privacy','Privacy policy','check'],['about','About ShopX','settings']]
-    .filter(([path,name])=>allowed(path)&&name.toLowerCase().includes(needle))
-    .map(([path,name,symbol])=>'<a class="button flat" href="#'+path+'">'+icon(symbol)+esc(name)+'</a>').join('')||empty('No matching screens.');
+  const matches=v=>String(v).toLowerCase().includes(needle);
+  const screens=[...links.flatMap(([,items])=>items),['privacy','Privacy policy','check'],['about','About ShopX','settings']]
+    .filter(([path,name])=>allowed(path)&&matches(name))
+    .map(([path,name,symbol])=>'<a class="button flat" href="#'+path+'">'+icon(symbol)+esc(name)+'</a>');
+  if(!needle)return screens.join('')||empty('No matching screens.');
+  const records=[
+    ...((allowed('ledger')?ledgerIndex(state):[]).filter(a=>matches(a.name)).map(a=>['ledger-open',a.id,'Ledger · '+a.name])),
+    ...((allowed('vouchers')?state.vouchers:[]).filter(a=>matches(a.id)||matches(a.note)).map(a=>['view-voucher',a.id,'Voucher · '+a.id+' · '+a.note])),
+    ...(((allowed('accounting')||allowed('pos'))?state.invoices:[]).filter(a=>matches(a.id)||matches(a.customer)).map(a=>['bill',a.id,'Receipt · '+a.id+' · '+a.customer])),
+    ...((allowed('parties')?state.parties:[]).filter(a=>matches(a.id)||matches(a.name)).map(a=>['edit-party',a.id,'Party · '+a.name])),
+    ...((allowed('inventory')?state.products:[]).filter(a=>matches(a.sku)||matches(a.name)).map(a=>['edit-product',a.id,'Product · '+a.name]))
+  ].slice(0,14).map(([act,id,name])=>button(name,act,{id,kind:'flat'}));
+  return [...screens,...records].join('')||empty('No matching screens or records.');
 }
 function openQuickFind() {
-  openDialog('Find a screen','<label class="field dialog-search"><span>Screen name</span>'+
-    '<input type="search" id="command-search" placeholder="Search screens"></label><nav id="command-results" class="command-list" aria-label="Search results">'+quickLinks()+'</nav>');
+  openDialog('Find in ShopX','<label class="field dialog-search"><span>Screen or record</span>'+
+    '<input type="search" id="command-search" placeholder="Search ledgers, vouchers, receipts…"></label><nav id="command-results" class="command-list" aria-label="Search results">'+quickLinks()+'</nav>');
   $('command-search').focus();
 }
-dialog.addEventListener('click',e=>{ if (e.target.closest('.command-list a')) closeDialog(); });
+dialog.addEventListener('click',e=>{
+  if (e.target.closest('.command-list a')) closeDialog();
+  if (e.target.closest('.command-list [data-action="ledger-open"]')) closeDialog();
+});
 
 function productDialog(p) {
   const fields=panelGrid([
@@ -535,7 +595,7 @@ function receiptDetails(bill) {
     (bill.store.taxId?'<p>Tax ID '+esc(bill.store.taxId)+'</p>':'')+(bill.demo?'<p class="subtle">Sample receipt</p>':'')+'</div>'+
     details+(bill.voided?notice('Voided '+formatted(bill.voided.date)+' · '+esc(bill.voided.reason)):'')+
     lineTable(bill.rows,bill.store.taxLabel)+
-    '<div>'+totalRow('Subtotal',bill.net)+totalRow(esc(bill.store.taxLabel),bill.tax)+totalRow('Total',bill.total,true)+
+    '<div>'+basketSubtotals(bill)+
       (bill.credit?totalRow('Credits issued',bill.credit):'')+(bill.refunded?totalRow('Refund recorded',bill.refunded):'')+
       (!bill.voided?totalRow('Balance due',outstanding(bill)):'')+'</div>'+
     (manage?noteTable(state.creditNotes.filter(n=>n.billId===bill.id),true):'')+
@@ -548,7 +608,7 @@ function receiptText(bill) {
     bill.demo?'SAMPLE RECEIPT':'SHOP RECEIPT',bill.store.name,bill.store.address,bill.store.taxId?'Tax ID '+bill.store.taxId:'',
     bill.id+' · '+formatted(bill.date),bill.customer,billStatus(bill),
     ...bill.rows.map(r=>r.name+' × '+r.qty+' — '+money(r.net+r.tax)),
-    'Subtotal '+money(bill.net),bill.store.taxLabel+' '+money(bill.tax),'Total '+money(bill.total),
+    ...(bill.discount?['Discount '+money(bill.discount)]:[]),'Subtotal '+money(bill.net),bill.store.taxLabel+' '+money(bill.tax),'Total '+money(bill.total),
     ...(bill.voided?['Voided '+formatted(bill.voided.date),'Reason '+bill.voided.reason]:['Balance due '+money(outstanding(bill))]),
     'Verification code '+bill.code,'Verification phrase '+bill.phrase
   ].filter(Boolean).join('\n');
@@ -656,6 +716,7 @@ function shareDraft(reply) {
   return '<div class="notice"><p>'+esc(reply)+'</p></div><div class="layout-gap"><a class="button" rel="noopener noreferrer" target="_blank" href="https://wa.me/?text='+encodeURIComponent(reply)+'">Open WhatsApp draft</a></div>';
 }
 const formHandlers = {
+  ...expert.forms,
   async product(data,element) {
     await update('inventory','product',{...data,id:element.dataset.id});
     return 'Product saved.';
@@ -711,11 +772,6 @@ const formHandlers = {
   },
   async 'purchase-return'(data,element) { return processReturn(data,element,true); },
   async 'sale-return'(data,element) { return processReturn(data,element,false); },
-  async voucher(data,element) {
-    const lines=[...element.querySelectorAll('#voucher-lines fieldset')].map(line=>Object.fromEntries(
-      [...line.querySelectorAll('input,select')].map(el=>[el.name,el.value])));
-    const id=await update('vouchers','voucher',{...data,lines}); render(); voucherDetail(id);
-  },
   async lock(data) {
     pendingClose=data.date;
     openDialog('Confirm period close',notice('Future postings must use dates after '+formatted(data.date)+'.')+errorBox+
@@ -838,9 +894,18 @@ async function runForm(e) {
 document.addEventListener('submit',runForm);
 const filteredViews={products:inventoryRows,orders:orderRows,receipts:receiptRows,bank:bankTable};
 document.addEventListener('input',e=>{
+  expert.inputs(e);
   if (e.target.id==='command-search') $('command-results').innerHTML=quickLinks(e.target.value);
   if (e.target.name==='date'&&e.target.closest('form[data-form="cash-count"]')) $('cash-summary').innerHTML=cashDetails(e.target.value);
-  if (e.target.closest('form[data-form="bill"],form[data-form="order"]')) checkoutDraft[e.target.name]=e.target.value;
+  const checkout=e.target.closest('form[data-form="bill"],form[data-form="order"]');
+  if(checkout) {
+    checkoutDraft[e.target.name]=e.target.value;
+    if(['discountPercent','discountAmount'].includes(e.target.name)) {
+      const status=checkout.querySelector('[data-error]');
+      try {syncBasketPrice(basketPrice());status.textContent='';}
+      catch(error){status.textContent=error.message;}
+    }
+  }
   if (e.target.id==='pos-search') {
     posSearch=e.target.value;
     $('catalogue').innerHTML=productButtons();
@@ -852,7 +917,7 @@ document.addEventListener('input',e=>{
   }
 });
 document.addEventListener('change',e=>{
-  if (e.target.closest('form[data-form="voucher"]')&&['type','side'].includes(e.target.name)) syncVoucherLines();
+  expert.changes(e);
   const key=e.target.dataset.view;
   if (key&&key===queryPage&&filteredViews[key]) {
     views[key]=e.target.value;
@@ -866,11 +931,9 @@ document.addEventListener('change',e=>{
       changeCart(productId,next-old);
       if (!next) { render(); return; }
       let updated;
-      try { updated=priced(state,cartRows(),receiptMode==='order'); }
+      try { updated=basketPrice(); }
       catch (error) { changeCart(productId,old-next); throw error; }
-      const line=updated.rows.find(row=>row.id===productId);
-      document.querySelector('[data-line-total="'+productId+'"]').textContent=money(line.net+line.tax);
-      $('basket-totals').innerHTML=basketSubtotals(updated);
+      syncBasketPrice(updated);
       $('basket-count').textContent=basketCount();
       e.target.value=next;
     } catch (error) { e.target.value=old; toast(error.message); }
@@ -883,7 +946,7 @@ document.addEventListener('keydown',e=>{
   }
   if (e.key==='Enter'&&e.target.id==='command-search') {
     e.preventDefault();
-    $('command-results').querySelector('a')?.click();
+    $('command-results').querySelector('a,button')?.click();
   }
   if (e.key==='Enter'&&e.target.dataset.quantity) {
     e.preventDefault();
@@ -901,6 +964,7 @@ document.addEventListener('keydown',e=>{
   }
 });
 const uiActions = {
+  ...expert.triggers,
   close:closeDialog,
   print:()=>window.print(),
   companies:companyDialog,
@@ -924,9 +988,6 @@ const uiActions = {
     button('Confirm cancellation','purchase-cancel-confirm',{kind:'danger',id})); },
   async 'purchase-cancel-confirm'(id) { await update('purchases','purchase-cancel',{id}); return 'Purchase order cancelled.'; },
   'purchase-add-line'() { if ($('purchase-lines').children.length<100) $('purchase-lines').insertAdjacentHTML('beforeend',purchaseLine()); },
-  'voucher-add-line'() { if ($('voucher-lines').children.length<12) { $('voucher-lines').insertAdjacentHTML('beforeend',voucherLine()); syncVoucherLines(); } },
-  'new-voucher':voucherDialog,
-  'voucher-view':voucherDetail,
   'supplier-payment':supplierPaymentDialog,
   'purchase-return':id=>returnDialog(id,true),
   'sale-return':id=>returnDialog(id,false),
@@ -936,7 +997,7 @@ const uiActions = {
     permitted('reports');
     const through=reportPeriod.through||today(), r=report(state,reportPeriod.from,through);
     csv('shopx-financial-'+through+'.csv',[['Report','Account','Amount INR'],
-      ...Object.entries(r.period).map(([a,v])=>['Period movement · debit positive',a,v/100]),
+      ...Object.entries(r.period).map(([a,v])=>['Period movement · debit positive',ledgerName(state,a),v/100]),
       ['Profit and loss','Operating result',r.profit/100],
       ...r.assets.map(([a,v])=>['Assets',a,v/100]),
       ...[...r.liabilities,...r.equity].map(([a,v])=>['Liabilities & equity',a,v/100])]);
@@ -1019,7 +1080,7 @@ const uiActions = {
   'csv-journal'() {
     permitted('accounting');
     csv('shopx-journal.csv',[['date','type','reference','account','debit INR','credit INR'],
-      ...state.journal.filter(j=>inReport(j.date)).flatMap(j=>j.lines.map(([account,debit,credit])=>[j.date,j.type,j.ref,account,debit/100,credit/100]))]);
+      ...state.journal.filter(j=>inReport(j.date)).flatMap(j=>j.lines.map(([account,debit,credit])=>[j.date,j.type,j.ref,ledgerName(state,account),debit/100,credit/100]))]);
   },
   'csv-receipts'() {
     permitted('accounting');
@@ -1075,14 +1136,15 @@ function stepCart(productId,step,action) {
 document.addEventListener('click',async e=>{
   const target=e.target.closest('[data-action]');
   if (!target||target.disabled) return;
+  if (target.dataset.action==='voucher-line-remove') { expert.removeLine(target); return; }
   if (target.dataset.action==='purchase-remove-line') {
     const line=target.closest('fieldset');
-    if (line.parentElement.children.length>(line.closest('#voucher-lines')?2:1)) line.remove();
+    if (line.parentElement.children.length>1) line.remove();
     return;
   }
   const action=uiActions[target.dataset.action];
   if (!action) return;
-  const guard=target.dataset.action.endsWith('confirm')||target.dataset.action==='archive'||target.dataset.action==='refresh'||target.dataset.action==='drive-connect';
+  const guard=target.dataset.action.endsWith('confirm')||target.dataset.action==='archive'||target.dataset.action==='refresh'||target.dataset.action==='drive-connect'||target.dataset.action==='toggle-ledger'||target.dataset.action==='inline-ledger';
   if (guard) target.disabled=true;
   try {
     const result=await action(target.dataset.id);
@@ -1100,7 +1162,7 @@ function companyDialog() {
     '<div class="layout-gap">'+panelHead('Start a separate company')+form('company-create',field('Company name',input('name',{required:true})),'Create company')+'</div>');
 }
 async function activateCompany() {
-  pendingWrite=null; role=''; clearCart(); closeDialog(); reportPeriod={from:'',through:''};
+  pendingWrite=null; role=''; clearCart(); closeDialog(); expert.reset(); reportPeriod={from:'',through:''};
   if (route()!=='overview') location.hash='overview';
   await refresh();
 }
@@ -1110,10 +1172,10 @@ function partyOptions(type,selected='',optional=false) {
 }
 function partiesPage() {
   const rows=state.parties.map(p=>cell(button(p.name,'edit-party',{id:p.id,kind:'flat'}))+cell(esc(p.id))+
-    cell(statusPill(p.type))+cell(esc(p.phone||'—'))+cell(esc(p.gstin||'—')));
+    cell(statusPill(p.type))+cell(esc(p.phone||'—'))+cell(esc(p.gstin||'—'))+numeric(p.creditLimit==null?'—':money(p.creditLimit)));
   const agingRows=aging(state);
   return title('Parties','Maintain customer and supplier records.',button('New party','new-party',{kind:'primary',icon:'plus'}))+
-    panel(panelHead('Party register')+table(['Party','Code','Role','Phone','GSTIN'],rows,'Add your first customer or supplier.'))+
+    panel(panelHead('Party register')+table(['Party','Code','Role','Phone','GSTIN','~Credit limit'],rows,'Add your first customer or supplier.'))+
     (allowed('reports')?panel(panelHead('Receivables and payables','Open balances by document')+agingTable(agingRows)):'');
 }
 function partyDialog(p) {
@@ -1122,7 +1184,8 @@ function partyDialog(p) {
     field('Party name',input('name',{required:true,value:p?.name})),
     field('Party type',select('type',['Customer','Supplier','Both'].map(t=>opt(t,t,t===p?.type)).join(''))),
     field('Phone',input('phone',{value:p?.phone,max:28,type:'tel'})),
-    field('GSTIN',input('gstin',{value:p?.gstin,max:15}))
+    field('GSTIN',input('gstin',{value:p?.gstin,max:15})),
+    field('Customer credit limit (₹)',decimal('creditLimit',p?.creditLimit==null?'':asRupees(p.creditLimit),false),'Leave blank for no limit. Enter zero to require payment at checkout.')
   ])+field('Address',input('address',{value:p?.address,max:240})),'Save party',p?.id));
 }
 const purchaseStates = p => !amountDue(p)?'Paid':p.payments.length?'Part paid':'Unpaid';
@@ -1227,48 +1290,6 @@ function noteDetail(id) {
     table(['Product','~Units','~Base','~Tax'],note.rows.map(r=>cell(esc(r.name))+numeric(qty(r.qty))+numeric(money(r.net))+numeric(money(r.tax))))+
     totalRow('Credit amount',note.total,true)+totalRow('Refund recorded',note.refund)+button('Print / save PDF','print',{icon:'print'})+'</div>');
 }
-function vouchersPage() {
-  return title('Vouchers','Post balanced entries for cash and the general ledger.',button('New voucher','new-voucher',{kind:'primary',icon:'plus'}))+
-    panel(panelHead('Voucher register')+table(['Voucher','Date','Type','Narration','~Amount'],state.vouchers.map(v=>
-      cell(button(v.id,'voucher-view',{id:v.id,kind:'flat'}))+cell(formatted(v.date))+cell(esc(v.type))+cell(esc(v.note))+
-      numeric(money(sum(v.lines,l=>l[1])))),'No vouchers yet.'));
-}
-function voucherLine() {
-  return '<fieldset class="erp-line"><legend>Ledger line</legend>'+panelGrid([
-    field('Account',select('account',ACCOUNTS.map(a=>opt(a)).join(''))),
-    field('Side',select('side',opt('Debit','debit')+opt('Credit','credit'))),
-    field('Amount (₹)',decimal('amount',''))
-  ])+button('Remove line','purchase-remove-line',{kind:'flat'})+'</fieldset>';
-}
-function voucherDialog() {
-  permitted('vouchers');
-  openDialog('New voucher',form('voucher',panelGrid([
-    field('Voucher type',select('type',VOUCHER_TYPES.map(v=>opt(v)).join(''))),
-    field('Posting date',input('date',{type:'date',required:true,value:today(),extra:'max="'+today()+'"'}))
-  ])+field('Narration',input('note',{required:true,max:150}))+notice('Choose different accounts. Debits and credits must balance. Stock and party control accounts are posted by their registers.')+
-    '<div id="voucher-lines">'+voucherLine()+voucherLine()+'</div>'+button('Add ledger line','voucher-add-line',{kind:'flat',icon:'plus'}),'Post voucher'));
-  syncVoucherLines();
-  $('voucher-lines').lastElementChild.querySelector('[name="side"]').value='credit';
-  syncVoucherLines();
-}
-function syncVoucherLines() {
-  const box=$('voucher-lines');
-  if (!box) return;
-  const type=box.closest('form').elements.type.value;
-  for (const line of box.querySelectorAll('fieldset')) {
-    const account=line.querySelector('[name="account"]'), side=line.querySelector('[name="side"]').value;
-    const options=voucherAccounts(type,side);
-    const old=account.value;
-    account.innerHTML=opt('Choose an account','')+options.map(a=>opt(a,a,a===old)).join('');
-  }
-}
-function voucherDetail(id) {
-  permitted('vouchers');
-  const v=state.vouchers.find(x=>x.id===id);
-  openDialog(v.type+' voucher · '+v.id,'<div class="stack">'+notice(formatted(v.date)+' · '+esc(v.note))+
-    table(['Account','~Debit','~Credit'],v.lines.map(([a,d,c])=>cell(esc(a))+numeric(d?money(d):'—')+numeric(c?money(c):'—')))+
-    button('Print / save PDF','print',{icon:'print'})+'</div>');
-}
 function agingTable(rows) {
   return table(['Type','Document','Party','Due on','Age','~Outstanding'],rows.map(r=>cell(esc(r.kind))+
     cell(esc(r.id))+cell(esc(r.party))+cell(formatted(r.due))+cell(esc(r.bucket))+numeric(money(r.amount))),'No open balances on this date.');
@@ -1277,10 +1298,9 @@ function reportsPage() {
   const through=reportPeriod.through||today();
   const data=report(state,reportPeriod.from,through);
   const agingRows=aging(state,through);
-  const profitRows=[['Net sales',-data.period.Sales],['Other income',-data.period['Other income']],['Cost of goods sold',-data.period['Cost of goods sold']],
-    ['Operating expenses',-data.period['Operating expenses']],['Stock adjustments',-data.period['Stock adjustments']],['Purchase variance',-data.period['Purchase variance']],['Operating result',data.profit]];
+  const profitRows=[...data.income,...data.expenses.map(([name,value,id])=>[name,-value,id]),['Operating result',data.profit]];
   const ledgerRows=state.journal.filter(j=>inReport(j.date)).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,50);
-  const values=rows=>rows.map(([name,val])=>cell(esc(name))+numeric(money(val)));
+  const values=rows=>rows.map(([name,val,id])=>cell(id&&allowed('ledger')?button(name,'ledger-open',{id,kind:'flat'}):esc(name))+numeric(money(val)));
   const position=(name,rows)=>panel(panelHead(name)+table(['Account','~Balance'],values([...rows,['Total',sum(rows,r=>r[1])]])));
   return title('Reports','Review financial statements, aging and the day book.',button('Export financial report','csv-financial',{kind:'primary',icon:'download'}))+
     panel(panelHead('Reporting period','Profit and loss uses the date range. Balance sheet and aging use the end date.')+periodFilters())+
@@ -1292,10 +1312,11 @@ function reportsPage() {
     '<div class="grid layout-gap">'+position('Balance sheet · Assets',data.assets)+position('Balance sheet · Liabilities and equity',[...data.liabilities,...data.equity])+'</div>'+
     '<div class="layout-gap">'+panel(panelHead('Bill aging',formatted(through))+agingTable(agingRows))+'</div>'+
     panel(panelHead('Day book','Most recent 50 postings in the period')+table(['Date','Voucher','Reference','~Debit'],ledgerRows.map(j=>
-      cell(formatted(j.date))+cell(esc(j.type))+cell(esc(j.ref))+numeric(money(sum(j.lines,l=>l[1]))))));
+      cell(formatted(j.date))+cell(esc(j.type))+cell(button(j.ref,'source-entry',{id:j.id,kind:'flat'}))+numeric(money(sum(j.lines,l=>l[1]))))));
 }
 function featureGuide() {
   const items=[
+    ['Accounting controls','Chart of accounts, ledger explorer, source vouchers, cost-centre allocations, budgets and separate scenario books.'],
     ['Storage and backups','Starts at zero per company. Browser database, backups and optional encrypted Google Drive transfers.'],
     ['Stock and inventory','SKU and barcode catalogue, weighted-average valuation, low-stock queue and transactions.'],
     ['Calculation and valuation','Rust/WebAssembly rounds proportionally in paise. Reports include inventory value, P&L and balance sheet.'],

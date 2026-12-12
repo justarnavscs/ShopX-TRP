@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 const prefix='shopx-desk-';
-const key=prefix+'2';
-const files=['./','./app.mjs','./core.mjs','./local.mjs','./domain.mjs','./erp.mjs','./drive.mjs','./styles.css',
+const key=prefix+'3';
+const files=['./','./app.mjs','./core.mjs','./local.mjs','./domain.mjs','./erp.mjs','./drive.mjs','./books.mjs','./books-ui.mjs','./styles.css',
   './shopx-money.wasm','./manifest.webmanifest','./icon-192.png','./icon-512.png','./MIT.txt','./Apache-2.0.txt'];
 const allowed=new Set(files.map(path=>new URL(path,self.location.href).href));
 self.addEventListener('install',e=>e.waitUntil(caches.open(key).then(cache=>cache.addAll(files))));

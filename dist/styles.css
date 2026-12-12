@@ -494,3 +494,42 @@ kbd { font: inherit; border: 1px solid #b3d0c4; border-radius: 5px; padding: 1px
 @media (prefers-reduced-transparency: reduce) {
   .sidebar,.topbar,dialog { background: #fbfefc; }
 }
+
+/* Working desk */
+.workflow-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; margin-bottom: 16px; }
+.workflow-link { display: flex; align-items: flex-start; gap: 9px; background: #f7fcf9; border: 1px solid #bdd9ce;
+  border-radius: 16px; padding: 12px; color: var(--ink); text-decoration: none; }
+.workflow-link:hover { border-color: #2e9d79; background: #eaf8f0; }
+.workflow-link strong,.workflow-link small { display: block; }
+.workflow-link small { margin-top: 4px; font-size: .78rem; line-height: 1.38; color: var(--muted); }
+.hero .actions .button.primary { color: #084438; background: #d8ffee; border-color: #f4fff9; }
+.hero .actions .button { flex-shrink: 0; }
+.hero .actions { justify-content: flex-end; }
+body:has([data-form="book-voucher"]) dialog { width: min(860px,calc(100vw - 24px)); }
+.posting-line { display: grid; grid-template-columns: minmax(94px,.84fr) minmax(115px,1.4fr) minmax(110px,1fr) minmax(88px,.68fr) auto;
+  align-items: end; gap: 7px; padding: 8px 0; border-bottom: 1px solid #cfe3d8; }
+.posting-line .button { min-height: 42px; }
+.inline-master { border: 1px solid #bed6ca; border-radius: 11px; padding: 9px; }
+.inline-master summary { font-weight: 650; color: var(--green); }
+.inline-master[open] summary { margin-bottom: 10px; }
+.inline-master .button { margin-top: 9px; }
+.ledger-summary { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(135px,100%),1fr)); gap: 8px; margin: 12px 0; }
+.ledger-summary > div { border: 1px solid #d4e5dc; border-radius: 13px; padding: 10px 12px; background: #eff7f3; color: var(--muted); font-size: .83rem; line-height: 1.4; }
+.ledger-summary strong { display: block; margin-top: 3px; color: var(--ink); font-size: 1.16rem; font-variant-numeric: tabular-nums; }
+.erp-actions { display: flex; gap: 8px; margin: 8px 0 10px; }
+.erp-actions input { width: min(100%,460px); }
+.command-list button { display: flex; justify-content: start; white-space: normal; text-align: left; }
+.pill.good { background: #d8f2e5; color: #16523c; }
+#navigation { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+@media (max-width: 1060px) {
+  .workflow-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .hero .actions { justify-content: flex-start; }
+  .hero { flex-wrap: wrap; }
+}
+@media (max-width: 650px) {
+  .posting-line { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .posting-line .button { justify-self: start; }
+  .workflow-link { padding: 8px; }
+  .workflow-link .queue-icon { display: none; }
+  .hero .actions { display: flex; }
+}

@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
-import {ACCOUNTS,METHODS,validDate,today,dateOffset,id,requireThat,toCount,toCents,roundRatio,post,event,
-  move,paymentAccount,outstanding,postingDelta,returnShare} from './core.mjs';
+import {METHODS,validDate,today,dateOffset,id,requireThat,toCount,toCents,roundRatio,post,event,
+  move,paymentAccount,outstanding,returnShare} from './core.mjs';
 
-export const COMPANY_DEFAULTS = {booksClosed:'',parties:[],purchases:[],purchaseOrders:[],creditNotes:[],debitNotes:[],vouchers:[],erpSeq:{}};
+import {BOOK_DEFAULTS,bookReport,saveVoucher,validateBooks,verifyBooks} from './books.mjs';
+export {VOUCHER_TYPES,voucherAccounts} from './books.mjs';
+
+export const COMPANY_DEFAULTS = {...BOOK_DEFAULTS,booksClosed:'',parties:[],purchases:[],purchaseOrders:[],creditNotes:[],debitNotes:[],vouchers:[],erpSeq:{}};
 export function migrate(s) {
   return Object.assign(structuredClone(COMPANY_DEFAULTS),s);
 }
@@ -39,7 +42,9 @@ function saveParty(s,data) {
   const name=clean(data.name), type=data.type, gstin=clean(data.gstin,15).toUpperCase();
   need(name&&['Customer','Supplier','Both'].includes(type),'Enter a name and party type.');
   need(!gstin||/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/.test(gstin),'Enter a 15-character GSTIN in the expected format.');
-  const fields={name,type,gstin,phone:clean(data.phone,28),address:clean(data.address,240)};
+  const ceiling=String(data.creditLimit??'').trim();
+  const creditLimit=ceiling?toCents(ceiling):null;
+  const fields={name,type,gstin,creditLimit,phone:clean(data.phone,28),address:clean(data.address,240)};
   const existing=s.parties.find(p=>p.id===data.id);
   need(!data.id||existing,'This party no longer exists.');
   need(!s.parties.some(p=>p.id!==data.id&&p.name.toLowerCase()===name.toLowerCase()),'A party already has this name.');
@@ -130,9 +135,10 @@ function creditSale(s,data) {
     move(s,p,row.qty,row.stockCost,'Sales return',note.id,note.date);
   }
   const value=total(note.rows,r=>r.stockCost);
-  post(s,'Sales return',note.id,[['Sales',note.net,0],['Tax payable',note.tax,0],
+  const entry=post(s,'Sales return',note.id,[['Sales',note.net,0],['Tax payable',note.tax,0],
     ['Accounts receivable',0,note.total-refund],...(refund?[[paymentAccount(data.method),0,refund]]:[]),
     ['Inventory',value,0],['Cost of goods sold',0,value]],note.date);
+  if(entry&&bill.centre)entry.centres=entry.lines.map(()=>bill.centre);
   bill.credit=(bill.credit||0)+note.total;
   bill.refunded=(bill.refunded||0)+refund;
   s.creditNotes.unshift(note); event(s,'Issued credit note',note.id,bill.id);
@@ -158,29 +164,6 @@ function debitPurchase(s,data) {
   s.debitNotes.unshift(note); event(s,'Issued debit note',note.id,bill.id);
   return note.id;
 }
-export const VOUCHER_TYPES=['Journal','Payment','Receipt','Contra'];
-const controls=['Accounts receivable','Accounts payable','Inventory','Input tax','Tax payable','Cost of goods sold','Sales'];
-const liquid=['Cash','Bank clearing'];
-export function voucherAccounts(type,side) {
-  if (type==='Contra'||(type==='Payment'&&side==='credit')||(type==='Receipt'&&side==='debit')) return liquid;
-  return ACCOUNTS.filter(a=>!controls.includes(a)&&((type!=='Payment'&&type!=='Receipt')||!liquid.includes(a)));
-}
-function voucher(s,data) {
-  const {type}=data;
-  const date=dateFor(s,data), note=clean(data.note,150);
-  need(VOUCHER_TYPES.includes(type)&&note,'Choose a voucher type and enter a narration.');
-  const lines=(data.lines||[]).map(r=>{
-    need(['debit','credit'].includes(r.side)&&voucherAccounts(type,r.side).includes(r.account),'The account is unavailable for this voucher.');
-    const amount=toCents(r.amount);
-    need(amount>0,'Voucher amounts must be positive.');
-    return [r.account,r.side==='debit'?amount:0,r.side==='credit'?amount:0];
-  });
-  need(lines.length>=2&&lines.length<=12&&new Set(lines.map(r=>r[0])).size===lines.length,'Use two to twelve distinct accounts.');
-  const record={id:sequence(s,'VCH'),date,type,note,lines};
-  post(s,type+' voucher',record.id,lines,date);
-  s.vouchers.unshift(record); event(s,'Posted '+type.toLowerCase()+' voucher',record.id,note);
-  return record.id;
-}
 export function erpAction(s,access,type,data) {
   const can=permission=>need(access.owner||access.permissions.includes(permission),'This role cannot use '+permission+'.');
   switch(type) {
@@ -196,11 +179,12 @@ export function erpAction(s,access,type,data) {
     case 'supplier-payment': can('Purchases'); return paySupplier(s,s.purchases.find(p=>p.id===data.id),data,toCents(data.amount),dateFor(s,data));
     case 'purchase-return': can('Purchases'); return debitPurchase(s,data);
     case 'sale-return': can('Accounting'); return creditSale(s,data);
-    case 'voucher': can('Vouchers'); return voucher(s,data);
+    case 'voucher': can('Vouchers'); return saveVoucher(s,data);
     case 'lock': {
       need(access.owner,'Only the workspace owner can close a period.');
       need(validDate(data.date)&&data.date<ist(),'The closing date must be before today.');
       need(!s.booksClosed||data.date>s.booksClosed,'Choose a later closing date.');
+      need(verifyBooks(s).every(check=>check.variance===0),'Resolve the ledger differences in Close review before locking the books.');
       s.booksClosed=data.date; event(s,'Closed accounting period',data.date); return;
     }
     default: throw new Error('Unknown workspace action.');
@@ -223,24 +207,7 @@ export function aging(s,asOf=ist()) {
   }
   return rows;
 }
-export function report(s,from='',through=ist()) {
-  const names=['Cash','Bank clearing','Accounts receivable','Inventory','Input tax','Other assets',
-    'Accounts payable','Tax payable','Loans payable','Capital','Opening equity','Sales','Other income',
-    'Cost of goods sold','Operating expenses','Stock adjustments','Purchase variance'];
-  const asOf=Object.fromEntries(names.map(a=>[a,0]));
-  const period={...asOf};
-  for (const j of s.journal) if (j.date<=through) {
-    for (const [account,debit,credit] of j.lines) {
-      asOf[account]=postingDelta(asOf[account],debit,credit);
-      if (!from||j.date>=from) period[account]=postingDelta(period[account],debit,credit);
-    }
-  }
-  const profit=b=>-b.Sales-b['Other income']-b['Cost of goods sold']-b['Operating expenses']-b['Stock adjustments']-b['Purchase variance'];
-  const assetNames=names.slice(0,6), liabilityNames=names.slice(6,9), equityNames=names.slice(9,11);
-  const assets=assetNames.map(a=>[a,asOf[a]]), liabilities=liabilityNames.map(a=>[a,-asOf[a]]);
-  const equity=[...equityNames.map(a=>[a,-asOf[a]]),['Accumulated result',profit(asOf)]];
-  return {asOf,period,assets,liabilities,equity,profit:profit(period)};
-}
+export const report=bookReport;
 export function validateErp(s) {
   need(!s.booksClosed||validDate(s.booksClosed),'Invalid accounting period.');
   const list=(rows,shape)=>Array.isArray(rows)&&rows.length<=100_000&&rows.every(shape)&&new Set(rows.map(r=>r.id)).size===rows.length;
@@ -248,7 +215,7 @@ export function validateErp(s) {
   const lines=rows=>list(rows,r=>r&&hasProduct(r.id)&&text(r.name,90)&&text(r.sku,32)&&Number.isInteger(r.qty)&&r.qty>0&&r.qty<=1_000_000&&safe(r.net)&&safe(r.tax));
   const doc=r=>r&&text(r.id,20)&&validDate(r.date)&&safe(r.total)&&safe(r.net)&&safe(r.tax)&&lines(r.rows)&&
     r.net===total(r.rows,l=>l.net)&&r.tax===total(r.rows,l=>l.tax)&&r.total===r.net+r.tax;
-  need(list(s.parties,r=>r&&text(r.id,20)&&text(r.name,90)&&['Customer','Supplier','Both'].includes(r.type)&&text(r.gstin,15)&&text(r.phone,28)&&text(r.address,240)&&typeof r.archived==='boolean'),'Invalid party data.');
+  need(list(s.parties,r=>r&&text(r.id,20)&&text(r.name,90)&&['Customer','Supplier','Both'].includes(r.type)&&text(r.gstin,15)&&text(r.phone,28)&&text(r.address,240)&&(r.creditLimit==null||safe(r.creditLimit))&&typeof r.archived==='boolean'),'Invalid party data.');
   const sup=r=>doc(r)&&s.parties.some(p=>p.id===r.partyId)&&text(r.supplier,90)&&openDue(r.due)&&text(r.vendorRef,90)&&r.rows.every(l=>safe(l.cost)&&safe(l.rate)&&l.rate<=10000&&l.net===l.cost*l.qty&&l.tax===roundRatio(l.net,l.rate,10000));
   need(list(s.purchases,r=>sup(r)&&safe(r.credit)&&safe(r.refunded)&&r.refunded<=r.credit&&r.credit<=r.total&&Array.isArray(r.payments)&&r.payments.every(p=>p&&safe(p.amount)&&p.amount>0&&validDate(p.date)&&METHODS.includes(p.method))&&amountDue(r)>=0),'Invalid purchase register.');
   need(list(s.purchaseOrders,r=>sup(r)&&['Open','Received','Cancelled'].includes(r.status)&&
@@ -259,10 +226,9 @@ export function validateErp(s) {
     const entries=notes.filter(n=>n.billId===doc.id);
     need((doc.credit||0)===total(entries,n=>n.total)&&(doc.refunded||0)===total(entries,n=>n.refund),'Document totals do not match return records.');
   }
-  need(list(s.vouchers,r=>r&&text(r.id,20)&&text(r.note,150)&&validDate(r.date)&&VOUCHER_TYPES.includes(r.type)&&Array.isArray(r.lines)&&r.lines.length>=2&&r.lines.length<=12&&r.lines.every(l=>Array.isArray(l)&&ACCOUNTS.includes(l[0])&&safe(l[1])&&safe(l[2]))&&total(r.lines,l=>l[1])===total(r.lines,l=>l[2])),'Invalid vouchers.');
   need(s.erpSeq&&typeof s.erpSeq==='object'&&['PTY','PO','PUR','CN','DN','VCH'].every((prefix,i)=>{
     const next=s.erpSeq[prefix]??1;
     return Number.isSafeInteger(next)&&next>=1&&next<1e12&&[s.parties,s.purchaseOrders,s.purchases,s.creditNotes,s.debitNotes,s.vouchers][i].every(r=>r.id.startsWith(prefix+'-')&&Number(r.id.slice(prefix.length+1))<next);
   }),'Invalid numbering sequences.');
-  return s;
+  return validateBooks(s);
 }

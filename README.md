@@ -19,15 +19,23 @@ cp rust-core/target/wasm32-unknown-unknown/release/shopx_money.wasm dist/shopx-m
 
 | Area | What works |
 | --- | --- |
-| Billing | Barcode or SKU checkout, explicit customer accounts, saved quotes, unique receipts, payments, voids, returns and a verification code and phrase |
+| Billing | Barcode or SKU checkout, customer accounts, flexible item-subtotal discounts, saved quotes, unique receipts, payments, voids, returns and a verification code and phrase |
 | Purchases | Supplier master, purchase orders, receiving stock, purchase bills, payables, partial payments and purchase returns |
-| Accounting | Sales and purchase posting, payment and receipt vouchers, contra and journal vouchers, cash counts and period closing |
+| Accounting | Configurable account groups and ledgers, four built-in voucher types and custom variants, linked voucher reversals, cash counts, customer credit limits, and a period lock |
 | Inventory | SKU and barcode catalogue, stock movements, reorder alerts and moving weighted-average valuation |
-| Reports | Date-filtered trial balance, profit and loss, balance sheet, bill aging, day book, CSV exports |
+| Reports | Date-filtered financial statements, ledger explorer with running balances and source postings, bill aging, day book, close review, and CSV exports |
+| Planning | Cost-centre allocations, budget versus actual by ledger or group, and separate scenarios with optional promotion to the live books |
 | Bank | Review a CSV before import, skip duplicates, then match a posted non-cash payment. This is a view-only statement workflow |
 | WhatsApp | Local reply commands and drafts that the operator can choose to share |
 | Privacy | Separate browser-local companies, local exports, optional encrypted Google Drive backups, and module visibility previews |
 | Devices | Responsive views with desktop and mobile navigation, glass or solid appearance, and the browser's print and install workflows |
+
+## Accounting workflow
+
+1. In **Chart of accounts**, create the ledgers and account groups that match your business. System control accounts receive automatic postings from their respective registers.
+2. In **Vouchers**, fill debit and credit lines. Use the running difference to balance the entry, and allocate a line to a cost centre when needed.
+3. In **Planning**, compare income or expense budgets to postings. Scenario vouchers affect the selected projection only until you explicitly post them.
+4. From **Reports** or **Accounting**, open a ledger and trace individual postings to source receipts, purchase bills, or vouchers. Use **Close review** to check control balances and cash movement before applying the date lock in Settings.
 
 ## Optional encrypted Google Drive backup
 
