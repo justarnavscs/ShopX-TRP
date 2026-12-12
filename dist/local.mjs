@@ -3,6 +3,7 @@ import {blank,validateBackup,id,requireThat,outstanding} from './core.mjs';
 import {execute,publicCheck,candidates,commandReply,AppError} from './domain.mjs';
 import {migrate,erpAction,saleParty,validateErp} from './erp.mjs';
 
+import {validCheckoutKey} from './counter.mjs';
 import {bookAction,BOOK_ACTIONS,requireCentre} from './books.mjs';
 const primary='default-company';
 const key='shopx.active-company';
@@ -91,19 +92,18 @@ function apply(s,type,payload) {
 }
 async function workspace() {
   return transaction('readwrite',async ({companies})=>{
-    let entry=await req(companies.get(active));
-    if (!entry || entry.sample) {
-      active=primary;
-      entry=await req(companies.get(primary));
-    }
+    const roster=(await req(companies.getAll())).filter(row=>!row.sample);
+    let entry=roster.find(row=>row.id===active)||roster.find(row=>row.id===primary)||roster[0];
     if (!entry) {
-      entry={id:primary,name:'My company',sample:false,workspace:migrate(blank('My company'))};
+      entry={id:id(),name:'My company',sample:false,workspace:migrate(blank('My company'))};
       await req(companies.add(entry));
+      roster.push(entry);
     }
-    const roster=await req(companies.getAll());
+    active=entry.id;
+    try {sessionStorage.setItem(key,active);} catch {}
     return {workspace:valid(migrate(entry.workspace)),access,
       company:{id:entry.id,sample:entry.sample},
-      companies:roster.filter(c=>!c.sample).map(({id,name})=>({id,name}))};
+      companies:roster.map(({id,name})=>({id,name}))};
   });
 }
 export async function pickCompany(selection) {
@@ -111,6 +111,18 @@ export async function pickCompany(selection) {
   requireThat(exists,'This workspace is unavailable.');
   active=selection;
   try {sessionStorage.setItem(key,active);} catch {}
+}
+export async function removeCompany(selection, name, revision) {
+  requireThat(active===selection,'Review the selected company before deleting it.');
+  await transaction('readwrite',async ({companies,writes})=>{
+    const entry=await req(companies.get(selection));
+    requireThat(entry && entry.name===name && entry.workspace.rev===revision,
+      'This company changed. Refresh and review it before deleting.');
+    const matches=IDBKeyRange.bound(selection+':',selection+':\uffff');
+    const keys=await req(writes.getAllKeys(matches));
+    for (const key of keys) await req(writes.delete(key));
+    await req(companies.delete(selection));
+  });
 }
 export async function importCompany(snapshot) {
   const company=valid(migrate(structuredClone(snapshot)));
@@ -132,6 +144,16 @@ export async function localRequest(path,body) {
   try {
     if (path.endsWith('/workspace')) return workspace();
     const data=JSON.parse(body);
+    if (path.endsWith('/checkout')) {
+      requireThat(validCheckoutKey(data.key),'Invalid checkout reference.');
+      const company=active;
+      return transaction('readonly',async ({companies,writes})=>{
+        const write=await req(writes.get(company+':'+data.key));
+        const entry=await req(companies.get(company));
+        const bill=entry?.workspace.invoices.find(row=>row.id===write?.result);
+        return bill ? {result:bill.id,workspace:valid(migrate(entry.workspace))} : {result:null};
+      });
+    }
     if (path.endsWith('/query')) {
       const current=(await workspace()).workspace;
       switch(data.query) {
@@ -147,7 +169,10 @@ export async function localRequest(path,body) {
     }
     const company=active;
     const writeKey=company+':'+data.key;
-    const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body))),
+    const checkout=validCheckoutKey(data.key);
+    requireThat(!checkout||data.type==='sale','Invalid checkout action.');
+    const fingerprintInput=checkout?JSON.stringify(data.payload):body;
+    const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(fingerprintInput))),
       n=>n.toString(16).padStart(2,'0')).join('');
     const response=await transaction('readwrite',async ({companies,writes})=>{
       const entry=await req(companies.get(company));
