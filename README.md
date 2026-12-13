@@ -39,6 +39,8 @@ Open **Settings → App branding**, enter a name and choose a code-drawn icon. *
 
 ## Verify and deploy
 
+For independent online hosting, see the [Vercel deployment and backup guide](docs/Vercel-Deployment.md).
+
 Run `npm test` for domain tests and `node stamp.mjs --check` for the offline release fingerprint. For browser tests, run `npm ci --ignore-scripts`, then `npx playwright install chromium` and `npm run test:browser`. Set `BROWSER=webkit` or `BROWSER=firefox` after installing the corresponding engine to run the same workflows. These are automated browser sessions with synthetic data and phone/desktop viewports, not evidence of physical-device, real printer, camera hardware or live merchant testing.
 
 For a static deployment, publish **only `dist/`** atomically over HTTPS. Serve `.mjs` and `sw.js` as JavaScript, WebAssembly as `application/wasm`, the icon as `image/svg+xml`, and the manifest as `application/manifest+json`. Do not rewrite missing assets to an unrelated HTML fallback or sign-in page. Avoid caching `sw.js` at a proxy. After changing app files (including rebuilding Wasm), review the shell list in `dist/sw.js`. Run `npm ci --ignore-scripts` once, then `npm run build:release` to regenerate the install icons and fingerprint the offline files. The editable icon geometry lives in `dist/branding.mjs`; the SVG and compatibility PNGs are generated from that one definition. Review the changes, run the checks, and publish the tested `dist/` directory to the same HTTPS address. Editing a file or pushing to a branch does not change installed copies until a release is deployed. Installed icon updates are managed by the browser and may lag or require confirmation.
