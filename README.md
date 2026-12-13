@@ -1,6 +1,15 @@
 # ShopX TRP
 
-ShopX is a standalone, account-free retail ERP with an original interface. It uses the browser's IndexedDB for each company and Rust WebAssembly for paise rounding, ledger arithmetic and returns allocation. Business records remain on the device. Each company has its own book and numbering sequences. A fresh browser opens a blank company. Use **Companies** to add or open a second company.
+Billing, stock and bookkeeping for retail.
+
+## Choose your edition
+
+- **Solo · One operator on one device.** Work in your browser without an account. Your books stay in that browser. [Solo quick start](#start-on-a-computer-or-phone)
+- **Team · Multiple staff on one company.** Run your own ShopX server and invite staff with individual logins. [Team repository](https://github.com/justarnavscs/ShopX-TRP-Team) · [Team setup guide](https://github.com/justarnavscs/ShopX-TRP-Team/blob/main/docs/Team-Setup.md)
+
+The editions do not sync with each other.
+
+The Solo edition is standalone and account-free. It uses the browser's IndexedDB for each company and Rust WebAssembly for paise rounding, ledger arithmetic and returns allocation. Business records remain on the device. Each company has its own book and numbering sequences. A fresh browser opens a blank company. Use **Companies** to add or open a second company.
 
 - [Customer Khata and reminder drafts](docs/KHATA.md)
 - [Receipt printing and PDF](docs/Receipt-Printing.md)
