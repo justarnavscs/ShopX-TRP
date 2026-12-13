@@ -9,6 +9,7 @@ import {drive,loadIdentity,connectDrive,disconnectDrive,driveConnected,driveClie
 import {ledgerIndex,ledgerName,centreName} from './books.mjs';
 import {customerKhata,khataDraft,khataMoney,khataStatus} from './khata.mjs';
 import {booksUi} from './books-ui.mjs';
+import {androidBackup,androidFileBackup} from './android-backup.mjs';
 import {BRANDING_KEY,NAME_LIMIT,BRAND_ICONS,DEFAULT_BRANDING,validateBranding,restoreBranding,brandingIconMarkup,brandingIconFile} from './branding.mjs';
 await initializeMoneyCore();
 const ICONS = {
@@ -558,14 +559,17 @@ function settings() {
       ]),'Save app branding')+
       '<div class="layout-gap">'+button('Reset app branding','reset-branding',{kind:'flat'})+'</div>')+
     panel(panelHead('Offline and storage')+
-      '<p class="subtle">On a regular browser profile, wait for “Ready offline” below before disconnecting. Browser storage is not a backup. Private tabs can lose data when closed.</p>'+
+      '<p class="subtle">On a regular browser profile, wait for “Ready offline” below before disconnecting. Your live books stay in this browser profile and are not separately encrypted by ShopX. Lock and encrypt this device. Private tabs can lose data when closed; keep an encrypted backup.</p>'+
       button('Request persistent storage','persist-storage')+'<p id="persist-status" class="subtle" role="status"></p>')+
+    (androidFileBackup?panel(panelHead('Encrypted device backups')+
+      notice('Files stay encrypted with your passphrase. Choose a local folder, or Google Drive if it appears in the Android picker. ShopX does not sign in to Google. Preview limit: 2 MB per encrypted file.')+
+      '<div class="layout-gap">'+actions([button('Save encrypted backup','encrypted-backup',{kind:'primary'}),button('Open encrypted backup','android-backup-open')])+'</div>'):
     panel(panelHead('Backups and migration')+
-      notice('Download a plain JSON backup or protect a copy with a passphrase. Local encryption does not require Google.')+
-      '<div class="layout-gap">'+actions([button('Download backup','backup',{icon:'download'}),button('Encrypted backup','encrypted-backup'),button('Google Drive backups','drive-open'),
+      notice('Keep an encrypted copy outside this device. Google Drive is optional and never syncs your live books. Choose where to save each backup.')+
+      '<div class="layout-gap">'+actions([button('Encrypted backup','encrypted-backup',{kind:'primary',icon:'download'}),button('Google Drive backups','drive-open'),button('Plain JSON export','backup',{kind:'flat'}),
       ...(legacy?[button('Download old browser records','legacy-backup',{icon:'download'})]:[])])+'</div>'+
       '<div class="layout-gap">'+form('restore',field('Import as a new company',input('backup',{type:'file',required:true,extra:'accept=".json,application/json"'}),
-        'Choose a plain or encrypted backup. A restore adds a separate company.'),'Review backup')+'</div>')+
+        'Choose a plain or encrypted backup. A restore adds a separate company.'),'Review backup')+'</div>'))+
     panel(panelHead('Local role previews','Choose which modules a role can open.',button('Add role','new-role',{kind:'primary',icon:'plus'}))+
       notice('Role previews are workflow layouts. People who share this browser profile can leave a preview.')+
       '<div class="layout-gap">'+table(['Role','Visible modules','Actions'],roleRows)+'</div>')+
@@ -960,8 +964,13 @@ const formHandlers = {
   },
   async 'save-encrypted'(data) {
     permitted('settings');
-    requireThat(!storageError&&data.pass===data.confirm,'Check that the passphrases match.');
+    requireThat(data.pass===data.confirm,'Check that the passphrases match.');
+    requireThat(!storageError&&!working&&!pendingWrite,'Finish or retry the current change before backing up.');
     const sealed=await sealBackup(state,data.pass);
+    if(androidFileBackup){
+      const saved=await androidBackup('save',sealed);
+      return saved?'Encrypted file written to your selected location. Keep your passphrase separately.':'';
+    }
     download('shopx-encrypted-'+today()+'.json',sealed,'application/json');
     return 'Keep your passphrase separately from the backup.';
   },
@@ -976,21 +985,23 @@ const formHandlers = {
     permitted('settings');
     requireThat(data.pass===data.confirm,'The passphrases do not match.');
     requireThat(driveConnected(),'Connect Google Drive again.');
+    requireThat(!storageError&&!working&&!pendingWrite,'Finish or retry the current change before backing up.');
     const snapshot=structuredClone(state);
     const sealed=await sealBackup(snapshot,data.pass);
     await drive.save(sealed);
     await driveBackups();
     toast('Encrypted backup saved to Google Drive.');
   },
-  async 'drive-restore'(data) {
+  async 'drive-restore'(data,element) {
     permitted('settings');
-    requireThat(driveConnected()&&selectedDriveBackup,'Select a backup from the Drive list.');
-    const raw=await drive.download(selectedDriveBackup);
+    const source=selectedDriveBackup;
+    requireThat(driveConnected()&&source,'Select a backup from the Drive list.');
+    const raw=await drive.download(source);
     const snapshot=await unsealBackup(raw,data.pass);
-    await importCompany(snapshot);
+    if(!dialog.open||!element.isConnected||selectedDriveBackup!==source)return;
+    permitted('settings');
     selectedDriveBackup='';
-    await activateCompany();
-    toast('Drive backup restored as a separate company.');
+    reviewBackup(snapshot);
   },
   async restore(data) {
     permitted('settings');
@@ -1301,19 +1312,35 @@ const uiActions = {
       'Persistent storage granted. Clearing site data still removes records. Keep backups.':
       'Persistent storage was not granted. Keep a separate backup after each shift.';
   },
+  async 'android-backup-open'(){
+    permitted('settings');
+    if(!androidFileBackup)throw new Error('Use the browser backup picker.');
+    const encrypted=await androidBackup('open');
+    if(!encrypted)return;
+    permitted('settings');
+    openDialog('Unlock encrypted backup',form('unlock-local',field('Backup passphrase',
+      input('pass',{type:'password',required:true,max:256,extra:'autocomplete="current-password"'})),'Review encrypted backup'));
+    lockedBackup=encrypted;
+  },
   'encrypted-backup'(){
     permitted('settings');
     openDialog('Encrypted local backup',notice('Choose a unique passphrase of at least 12 characters. It cannot be recovered.')+
       form('save-encrypted',panelGrid(['Backup passphrase','Confirm passphrase'].map((label,i)=>
         field(label,input(i?'confirm':'pass',{type:'password',required:true,max:256,extra:'minlength="12" autocomplete="new-password"'})))),
-        'Download encrypted backup'));
+        androidFileBackup?'Choose save location':'Download encrypted backup'));
   },
   backup() {
     permitted('settings');
-    requireThat(!storageError,'The current workspace cannot be read for export.');
+    openDialog('Export unencrypted JSON',notice('Anyone with this file can read your shop records. If you plan to store it in the cloud or move it to another device, use an encrypted backup instead.')+
+      errorBox+actions([button('Use encrypted backup','encrypted-backup',{kind:'primary'}),button('Download unencrypted copy','plain-backup-confirm',{kind:'flat'})]));
+  },
+  'plain-backup-confirm'() {
+    permitted('settings');
+    requireThat(!storageError&&!working&&!pendingWrite,'Finish or retry the current change before exporting.');
     const raw=JSON.stringify(state);
-    if(new Blob([raw]).size>30_000_000)toast('This export exceeds the 30 MB in-app restore limit. Keep the file and use a larger-capacity restore tool.');
+    const large=new Blob([raw]).size>30_000_000;
     download('shopx-backup-'+today()+'.json',raw,'application/json');
+    return large?'Unencrypted export prepared. It exceeds the in-app restore limit.':'Unencrypted export prepared. Keep it in protected storage.';
   },
   'legacy-backup'() {
     permitted('settings');
@@ -1648,14 +1675,14 @@ async function driveBackups() {
       field('Backup passphrase',input('pass',{type:'password',required:true,max:256,extra:'minlength="12" autocomplete="new-password"'})),
       field('Confirm passphrase',input('confirm',{type:'password',required:true,max:256,extra:'minlength="12" autocomplete="new-password"'}))
     ]),'Encrypt and upload')+
-    panelHead('Restore from Google Drive','Restores open as separate companies.')+
+    panelHead('Restore from Google Drive','Unlock and review the copy before importing it as a separate company.')+
     table(['Backup','Action'],backups.map(b=>cell(esc(b.name))+cell(button('Restore','drive-select',{id:b.id,kind:'flat'}))),'No ShopX backups in this connection.')+
     '</div>');
 }
 function restoreDriveDialog(id) {
   selectedDriveBackup=id;
   openDialog('Restore an encrypted backup',form('drive-restore',
-    field('Backup passphrase',input('pass',{type:'password',required:true,max:256,extra:'autocomplete="current-password"'})),'Restore as a new company'));
+    field('Backup passphrase',input('pass',{type:'password',required:true,max:256,extra:'autocomplete="current-password"'})),'Review encrypted backup'));
 }
 
 applyRouteFilter();

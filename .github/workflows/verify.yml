@@ -41,3 +41,5 @@ jobs:
       - run: npm run test:browser
         env:
           BROWSER: ${{ matrix.browser }}
+      - if: matrix.browser == 'chromium'
+        run: node test/android-picker-simulated.mjs
