@@ -140,7 +140,7 @@ test(engine+': blocked browser storage can be retried without a fake store',asyn
  await page.getByRole('button',{name:'Try again'}).click();
  await page.locator('#quick-sale').waitFor();
 });
-test('Chromium: an incomplete release cannot replace the working offline cache', {skip:engine!=='chromium'},async t=>{
+test('Chromium: incomplete releases are rejected; valid releases download on reconnect and wait', {skip:engine!=='chromium'},async t=>{
  const {readFile}=await import('node:fs/promises');
  const {createServer}=await import('node:http');
  const script=await readFile(new URL('../../dist/sw.js',import.meta.url),'utf8');
@@ -188,10 +188,12 @@ test('Chromium: an incomplete release cannot replace the working offline cache',
  await page.reload();
  await page.locator('#quick-sale').waitFor();
  assert.deepEqual(await page.evaluate(async()=>[...(await caches.keys())].sort()),['another-app','shopx-desk:/:first']);
- await page.context().setOffline(false);
  stage='next';
- assert.equal(await update(),'installed');
+ await page.evaluate(()=>{window.shopxOpenShiftMarker='unchanged';});
+ await page.context().setOffline(false);
  await page.getByText(/Update ready/).waitFor();
+ assert.equal(await page.evaluate(()=>window.shopxOpenShiftMarker),'unchanged','an online update must not reload this window');
+ await page.locator('#quick-sale').waitFor();
  const next=await page.context().newPage();next.setDefaultTimeout(7000);
  await page.close();
  // Wait until the last controlled tab has actually been released before
@@ -202,4 +204,37 @@ test('Chromium: an incomplete release cannot replace the working offline cache',
  await next.getByText('Ready offline').waitFor();
  await next.waitForFunction(async()=>!(await caches.keys()).includes('shopx-desk:/:first'));
  assert.deepEqual(await next.evaluate(async()=>[...(await caches.keys())].sort()),['another-app','shopx-desk:/:next']);
+});
+
+
+test(engine+' mobile: app name and vector icon are local preferences, separate from the receipt profile',async t=>{
+ const browser=await launch();
+ t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true});
+ page.setDefaultTimeout(18000);
+ await page.goto(origin+'#settings');
+ await page.getByText('Ready offline',{exact:true}).waitFor();
+ const name=page.getByLabel('App display name');
+ const icon=page.getByLabel('App icon',{exact:true});
+ const store=page.getByLabel('Store name',{exact:true});
+ const storeName=await store.inputValue();
+ const defaultPath=await page.locator('#brand-symbol path').getAttribute('d');
+ const label='Ranchi & Co. <Counter>';
+ await name.fill(label);
+ await icon.selectOption('basket');
+ await page.getByRole('button',{name:'Save app branding'}).click();
+ assert.equal(await page.title(),'Settings · '+label);
+ assert.equal(await page.locator('#brand-name').textContent(),label);
+ assert.notEqual(await page.locator('#brand-symbol path').getAttribute('d'),defaultPath);
+ assert.equal(await store.inputValue(),storeName);
+ await fit(page);
+ await page.context().setOffline(true);
+ await page.reload();
+ await name.waitFor();
+ assert.equal(await name.inputValue(),label);
+ assert.equal(await icon.inputValue(),'basket');
+ await page.getByRole('button',{name:'Reset app branding'}).click();
+ assert.equal(await name.inputValue(),'ShopX TRP');
+ assert.equal(await page.locator('#brand-symbol path').getAttribute('d'),defaultPath);
+ assert.equal(await store.inputValue(),storeName);
 });

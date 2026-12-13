@@ -12,6 +12,7 @@
   <title>ShopX TRP · Counter workspace</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon-192.png" type="image/png">
+  <link rel="icon" id="brand-favicon" href="./icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.mjs"></script>
@@ -20,9 +21,9 @@
   <a class="skip" href="#content">Skip to content</a>
   <div class="shell">
     <aside id="sidebar" class="sidebar" aria-label="Workspace navigation">
-      <a class="brand" href="#overview" aria-label="ShopX overview">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5 12 4l8 4.5v8L12 21l-8-4.5zM4 8.5l8 4.5 8-4.5M12 13v8M8 6.2l8 4.5"/></svg></span>
-        <span>ShopX<span class="brand-trp">TRP</span><small>Retail workspace</small></span>
+      <a class="brand" id="workspace-brand" href="#overview" aria-label="ShopX TRP overview">
+        <span class="brand-mark" id="brand-symbol" aria-hidden="true"></span>
+        <span class="brand-copy"><span class="brand-name" id="brand-name">ShopX TRP</span><small>Retail workspace</small></span>
       </a>
       <button type="button" id="close-menu" class="icon-button mobile-menu" aria-label="Close navigation"></button>
       <nav id="navigation"></nav>
@@ -37,7 +38,7 @@
         <div class="top-actions"><button type="button" class="icon-button" id="quick-find" aria-label="Find a screen"><span id="quick-find-icon"></span><kbd class="command-key" aria-hidden="true">/</kbd></button><span class="environment" id="environment"></span><a id="quick-sale" class="button primary compact" href="#pos"></a></div>
       </header>
       <main id="content" tabindex="-1"><p class="notice">Opening ShopX… If this screen stays here, reconnect and reopen in an updated browser over HTTPS or localhost. Do not clear browser data.</p></main>
-      <footer class="footer"><span>ShopX TRP · This browser</span><span id="offline-status" role="status">Checking offline access…</span><a href="#privacy">Privacy policy</a></footer>
+      <footer class="footer"><span id="brand-footer">ShopX TRP · This browser</span><span id="offline-status" role="status">Checking offline access…</span><a href="#privacy">Privacy policy</a></footer>
     </div>
   </div>
   <button id="scrim" class="scrim" aria-label="Close navigation" hidden></button>

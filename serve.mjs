@@ -4,7 +4,7 @@ import {readFile,readdir} from 'node:fs/promises';
 import {extname} from 'node:path';
 const root=new URL('./dist/',import.meta.url);
 const types={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8',
-  '.mjs':'text/javascript; charset=utf-8','.webmanifest':'application/manifest+json','.png':'image/png','.wasm':'application/wasm','.txt':'text/plain; charset=utf-8'};
+  '.mjs':'text/javascript; charset=utf-8','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml','.wasm':'application/wasm','.txt':'text/plain; charset=utf-8'};
 const assets=new Set((await readdir(root,{withFileTypes:true})).filter(f=>f.isFile()&&Object.hasOwn(types,extname(f.name))).map(f=>'/'+f.name));
 export function createDesk() {
   return createServer(async (req,res)=>{

@@ -9,6 +9,7 @@ import {drive,loadIdentity,connectDrive,disconnectDrive,driveConnected,driveClie
 import {ledgerIndex,ledgerName,centreName} from './books.mjs';
 import {customerKhata,khataDraft,khataMoney,khataStatus} from './khata.mjs';
 import {booksUi} from './books-ui.mjs';
+import {BRANDING_KEY,NAME_LIMIT,BRAND_ICONS,DEFAULT_BRANDING,validateBranding,restoreBranding,brandingIconMarkup,brandingIconFile} from './branding.mjs';
 await initializeMoneyCore();
 const ICONS = {
   overview:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -83,6 +84,34 @@ function applyAppearance(mode) {
   document.documentElement.dataset.appearance=mode==='solid'?'solid':'glass';
 }
 try { applyAppearance(localStorage.getItem(displayKey)); } catch { applyAppearance('glass'); }
+let branding=DEFAULT_BRANDING;
+function applyBranding(value) {
+  branding=value;
+  $('brand-name').textContent=value.name;
+  $('brand-footer').textContent=value.name+' · This browser';
+  $('workspace-brand').setAttribute('aria-label',value.name+' overview');
+  $('brand-symbol').innerHTML=brandingIconMarkup(value.icon);
+  const favicon=value.icon===DEFAULT_BRANDING.icon?'./icon.svg':'data:image/svg+xml,'+encodeURIComponent(brandingIconFile(value.icon));
+  $('brand-favicon').setAttribute('href',favicon);
+  document.title=names[route()]+' · '+value.name;
+}
+try {applyBranding(restoreBranding(localStorage.getItem(BRANDING_KEY)));}
+catch {applyBranding(DEFAULT_BRANDING);}
+window.addEventListener('storage',event=>{
+  if(event.key===BRANDING_KEY||event.key===null)applyBranding(restoreBranding(event.newValue));
+});
+function saveBranding(value,reset=false) {
+  permitted('settings');
+  try {
+    if(reset)localStorage.removeItem(BRANDING_KEY);
+    else localStorage.setItem(BRANDING_KEY,JSON.stringify(value));
+  } catch {throw new Error('Allow browser storage before saving app branding. Your company records were not changed.');}
+  applyBranding(value);
+  render();
+  document.querySelector(reset?'[data-action="reset-branding"]':'[data-form="branding"] button[type="submit"]')?.focus();
+  toast(reset?'Default branding restored.':'App branding saved for this browser.');
+}
+
 const optionsForMethod = (allowAccount=false,selected='') => [...METHODS,...(allowAccount?['On account']:[])].map(m=>opt(m,m,m===selected)).join('');
 let state, storageError = '', role = '', cart = new Map(), posSearch = '', receiptMode = 'sale', orderToBill = '', queryPage = '', noticeTimer;
 let checkoutDraft = {};
@@ -522,6 +551,12 @@ function settings() {
       form('store',panelGrid([field('Store name',input('name',{value:state.store.name,required:true})),
         field('Tax registration ID',input('taxId',{value:state.store.taxId,max:40})),field('Address',input('address',{value:state.store.address,max:300})),
         field('Tax label',input('taxLabel',{value:state.store.taxLabel,required:true,max:24}))]),'Save store profile'))+
+    panel(panelHead('App branding','Change the name and icon shown in ShopX on this browser. This does not change your receipts, company name, or home-screen shortcut.')+
+      form('branding',panelGrid([
+        field('App display name',input('displayName',{value:branding.name,required:true,max:NAME_LIMIT})),
+        field('App icon','<select name="displayIcon" aria-label="App icon">'+Object.entries(BRAND_ICONS).map(([key,value])=>opt(value.label,key,branding.icon===key)).join('')+'</select>')
+      ]),'Save app branding')+
+      '<div class="layout-gap">'+button('Reset app branding','reset-branding',{kind:'flat'})+'</div>')+
     panel(panelHead('Offline and storage')+
       '<p class="subtle">On a regular browser profile, wait for “Ready offline” below before disconnecting. Browser storage is not a backup. Private tabs can lose data when closed.</p>'+
       button('Request persistent storage','persist-storage')+'<p id="persist-status" class="subtle" role="status"></p>')+
@@ -580,7 +615,7 @@ function render() {
     title('ShopX workspace',storageError?'Open browser storage to continue.':'Opening your workspace…',retry):
     allowed(page)?pages[page]():title('Module restricted','This module is unavailable for your role.'))+
     (access&&storageError?retry:'');
-  document.title=names[page]+' · ShopX TRP';
+  document.title=names[page]+' · '+branding.name;
   queryPage=dataList(page)||'';
 }
 document.querySelector('.skip').addEventListener('click', e=>{e.preventDefault();$('content').focus();});
@@ -900,6 +935,7 @@ const formHandlers = {
     const result=await query({...data,query:'whatsapp'});
     if ($('whatsapp-result')) $('whatsapp-result').innerHTML=shareDraft(result);
   },
+  branding(data) {saveBranding(validateBranding(data.displayName,data.displayIcon));},
   async store(data) {
     await update('settings','store',data);
     return 'Store profile saved.';
@@ -1176,6 +1212,7 @@ const uiActions = {
   },
   'count-cash':countCashDialog,
   'clear-period'() { reportPeriod={from:'',through:''}; render(); focusAfterRender('clear-period',undefined); },
+  'reset-branding'() {saveBranding(DEFAULT_BRANDING,true);},
   appearance() {
     const mode=document.documentElement.dataset.appearance==='solid'?'glass':'solid';
     applyAppearance(mode);
@@ -1648,6 +1685,20 @@ async function prepareOffline(){
     registration.waiting?.addEventListener('statechange',paint);
     observe();paint();
     workers.ready.then(paint).catch(unavailable);
+    // Fetch only the same-origin service worker. Never force activation or reload a counter.
+    let checking=false,lastCheck=-Infinity;
+    async function checkUpdate(reconnected=false){
+      const now=performance.now();
+      if(document.visibilityState!=='visible'||!navigator.onLine||checking||
+         registration.installing||registration.waiting||now-lastCheck<(reconnected?1000:60_000))return;
+      checking=true;lastCheck=now;
+      try{await registration.update();}catch{ /* the working offline version remains available */ }
+      finally{checking=false;paint();}
+    }
+    window.addEventListener('online',()=>void checkUpdate(true));
+    window.addEventListener('focus',()=>void checkUpdate());
+    document.addEventListener('visibilitychange',()=>void checkUpdate());
+    window.setInterval(()=>void checkUpdate(),300_000);
   } catch {unavailable();}
 }
 prepareOffline();
