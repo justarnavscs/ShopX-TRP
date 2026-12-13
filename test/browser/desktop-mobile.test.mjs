@@ -187,7 +187,17 @@ test('Chromium: incomplete releases are rejected; valid releases download on rec
  await page.context().setOffline(true);
  await page.reload();
  await page.locator('#quick-sale').waitFor();
- assert.deepEqual(await page.evaluate(async()=>[...(await caches.keys())].sort()),['another-app','shopx-desk:/:first']);
+ const offlineKeys=await page.evaluate(async()=>{
+   // Navigation can trigger one more browser-level install attempt. It must
+   // retire its staging cache after failure, while the earlier version works.
+   const until=performance.now()+5000;
+   for(;;){
+     const keys=(await caches.keys()).sort();
+     if(!keys.includes('shopx-desk:/:incomplete')||performance.now()>=until)return keys;
+     await new Promise(resolve=>setTimeout(resolve,50));
+   }
+ });
+ assert.deepEqual(offlineKeys,['another-app','shopx-desk:/:first']);
  stage='next';
  await page.evaluate(()=>{window.shopxOpenShiftMarker='unchanged';});
  await page.context().setOffline(false);
