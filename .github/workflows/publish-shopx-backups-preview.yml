@@ -1,0 +1,62 @@
+name: Publish tested ShopX backup preview
+on:
+  push:
+    branches: [codex/publish-backups-preview-20261213]
+    paths: [.github/workflows/publish-shopx-backups-preview.yml]
+permissions: {}
+concurrency:
+  group: shopx-backup-preview-20261213
+  cancel-in-progress: false
+jobs:
+  preview:
+    if: github.repository == 'justarnavscs/ShopX-TRP'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify, archive, and publish the reviewed checkout
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: justarnavscs/ShopX-TRP
+          SOURCE_SHA: 633166b445e73c3aee1345c94f912c635bf284a9
+          RELEASE_TAG: v0.1.0-preview.2
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json tagName >/dev/null 2>&1; then
+            gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json url,isPrerelease
+            exit 0
+          fi
+          source_dir="$(mktemp -d)"
+          git init -q "$source_dir"
+          git -C "$source_dir" fetch -q --depth=1 "https://github.com/$GH_REPO.git" "$SOURCE_SHA"
+          test "$(git -C "$source_dir" rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          archive="$RUNNER_TEMP/ShopX-TRP-Solo-v0.1.0-preview.2-portable.zip"
+          git -C "$source_dir" archive --format=zip --prefix='ShopX-TRP-Solo-Portable/' --output="$archive" "$SOURCE_SHA" dist serve.mjs README.md
+          unpack="$(mktemp -d)"
+          unzip -q "$archive" -d "$unpack"
+          test -s "$archive"
+          (cd "$unpack/ShopX-TRP-Solo-Portable"; PORT=8192 node serve.mjs > "$RUNNER_TEMP/shopx-smoke.log" 2>&1 & server=$!;
+            trap 'kill "$server" 2>/dev/null || true' EXIT;
+            for try in {1..30}; do if curl -fsS http://127.0.0.1:8192/ -o "$RUNNER_TEMP/shopx-smoke.html"; then break; fi; sleep 0.2; done;
+            grep -Fq 'id="company-picker"' "$RUNNER_TEMP/shopx-smoke.html";
+            curl -fsS http://127.0.0.1:8192/app.mjs -o "$RUNNER_TEMP/shopx-smoke.mjs";
+            grep -Fq 'Plain JSON export' "$RUNNER_TEMP/shopx-smoke.mjs")
+          err=$(mktemp)
+          if actual=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha 2>"$err"); then
+            test "$actual" = "$SOURCE_SHA"
+          else
+            grep -q "HTTP 404" "$err" || { cat "$err" >&2; exit 1; }
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$SOURCE_SHA" --silent
+          fi
+          gh release create "$RELEASE_TAG" "$archive" --repo "$GH_REPO" --verify-tag --prerelease --title 'ShopX TRP Solo 0.1.0 Backup Preview' --notes-file - <<'NOTES'
+          - [Open the updated browser app](https://shopx-workspace.the-studio-a-7733.chatgpt.site/) without logging in. Live books remain on the device.
+          - Encrypted backup is the default option. Plain JSON exports warn before downloading, and a Drive restore must be reviewed before it can add a company.
+          - The portable ZIP runs with Node.js 24: extract it, run `node serve.mjs`, and open the loopback address it prints.
+          - Experimental Android document-picker source is included. It supports a local folder or a configured Google Drive provider with encrypted files only. Device validation is not part of this prerelease, and no signing material is included.
+          NOTES
