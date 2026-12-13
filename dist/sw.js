@@ -2,10 +2,10 @@
 // Never put company data, queries, exports or third-party responses in this cache.
 const scope=new URL('./',self.location.href);
 const prefix='shopx-desk:'+scope.pathname+':';
-const version='524575449f491a0236b892e9';
+const version='722c7cf3c279451074a36384';
 const key=prefix+version;
 const files=['./','./app.mjs','./core.mjs','./paper-receipt.mjs','./local.mjs','./domain.mjs','./erp.mjs','./drive.mjs','./khata.mjs','./books.mjs','./books-ui.mjs','./styles.css',
-  './branding.mjs','./counter.mjs','./counter-ui.mjs','./scan-camera.mjs','./scan-decoder.mjs','./zxing-counter.mjs','./zxing-counter-LICENSE.txt',
+  './branding.mjs','./android-backup.mjs','./counter.mjs','./counter-ui.mjs','./scan-camera.mjs','./scan-decoder.mjs','./zxing-counter.mjs','./zxing-counter-LICENSE.txt',
   './shopx-money.wasm','./manifest.webmanifest','./icon.svg','./icon-192.png','./icon-512.png','./MIT.txt','./Apache-2.0.txt'];
 const allowed=new Set(files.map(path=>new URL(path,scope).href));
 async function install() {

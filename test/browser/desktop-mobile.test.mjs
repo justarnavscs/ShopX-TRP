@@ -187,7 +187,17 @@ test('Chromium: incomplete releases are rejected; valid releases download on rec
  await page.context().setOffline(true);
  await page.reload();
  await page.locator('#quick-sale').waitFor();
- assert.deepEqual(await page.evaluate(async()=>[...(await caches.keys())].sort()),['another-app','shopx-desk:/:first']);
+ const offlineKeys=await page.evaluate(async()=>{
+   // Navigation can trigger one more browser-level install attempt. It must
+   // retire its staging cache after failure, while the earlier version works.
+   const until=performance.now()+5000;
+   for(;;){
+     const keys=(await caches.keys()).sort();
+     if(!keys.includes('shopx-desk:/:incomplete')||performance.now()>=until)return keys;
+     await new Promise(resolve=>setTimeout(resolve,50));
+   }
+ });
+ assert.deepEqual(offlineKeys,['another-app','shopx-desk:/:first']);
  stage='next';
  await page.evaluate(()=>{window.shopxOpenShiftMarker='unchanged';});
  await page.context().setOffline(false);
@@ -237,4 +247,57 @@ test(engine+' mobile: app name and vector icon are local preferences, separate f
  assert.equal(await name.inputValue(),'ShopX TRP');
  assert.equal(await page.locator('#brand-symbol path').getAttribute('d'),defaultPath);
  assert.equal(await store.inputValue(),storeName);
+});
+
+test('Chromium: a Drive restore must be reviewed before it can create a company',{skip:engine!=='chromium'},async t=>{
+ const {sealBackup}=await import('../../dist/drive.mjs');
+ const {blank}=await import('../../dist/core.mjs');
+ const snapshot=blank();
+ snapshot.store.name='Synthetic Drive company';
+ const pass='private fixture backup passphrase';
+ const encrypted=await sealBackup(snapshot,pass);
+ const browser=await launch();
+ t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width:1024,height:850}});
+ page.setDefaultTimeout(18000);
+ // All Google responses are mocked. No real Google account or upload is used.
+ await page.addInitScript(()=>localStorage.setItem('shopx-drive-client-id','mockid.apps.googleusercontent.com'));
+ await page.route('https://accounts.google.com/gsi/client',route=>route.fulfill({
+   contentType:'text/javascript',
+   body:'globalThis.google={accounts:{oauth2:{hasGrantedAllScopes:()=>true,initTokenClient:opts=>({requestAccessToken:()=>opts.callback({access_token:"synthetic-fixture",expires_in:3600})})}}};'
+ }));
+ await page.route('https://www.googleapis.com/drive/v3/files**',route=>{
+   const headers={'access-control-allow-origin':new URL(origin).origin,'access-control-allow-headers':'authorization','access-control-allow-methods':'GET, OPTIONS'};
+   if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
+   const u=new URL(route.request().url());
+   const body=u.searchParams.get('alt')==='media'?encrypted:JSON.stringify({files:[{id:'mock-file',name:'Synthetic encrypted backup'}]});
+   return route.fulfill({headers,contentType:'application/json',body});
+ });
+ await page.goto(origin+'#settings');
+ await page.getByRole('heading',{name:'Store profile',exact:true}).waitFor();
+ const original=await page.locator('#store-name').textContent();
+ const dialog=page.getByRole('dialog');
+ await page.getByRole('button',{name:'Plain JSON export',exact:true}).click();
+ await dialog.getByRole('heading',{name:'Export unencrypted JSON'}).waitFor();
+ await dialog.getByRole('button',{name:'Close dialog'}).click();
+ await page.getByRole('button',{name:'Google Drive backups',exact:true}).click();
+ await dialog.getByRole('button',{name:'Connect Google Drive',exact:true}).click();
+ async function unlock(){
+   await dialog.getByRole('button',{name:'Restore',exact:true}).click();
+   await dialog.getByLabel('Backup passphrase').fill(pass);
+   await dialog.getByRole('button',{name:'Review encrypted backup',exact:true}).click();
+   await dialog.getByRole('heading',{name:'Confirm workspace import'}).waitFor();
+   await dialog.getByText(/Synthetic Drive company/).waitFor();
+   assert.equal(await page.locator('#store-name').textContent(),original);
+ }
+ await unlock();
+ await dialog.getByRole('button',{name:'Close dialog'}).click();
+ await page.locator('#company-picker').click();
+ assert.equal(await dialog.locator('[data-action="company-switch"]').count(),1);
+ await dialog.getByRole('button',{name:'Close dialog'}).click();
+ await page.getByRole('button',{name:'Google Drive backups',exact:true}).click();
+ await unlock();
+ await dialog.getByRole('button',{name:'Import this backup'}).click();
+ await page.getByText('Backup restored as a separate company.').waitFor();
+ assert.equal(await page.locator('#store-name').textContent(),'Synthetic Drive company');
 });
