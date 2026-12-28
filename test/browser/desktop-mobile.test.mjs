@@ -372,7 +372,7 @@ test(engine+': prior-version encrypted rename imports into a separate company an
   assert.deepEqual(current.workspace,{...old,rev:0,members:[],stockLog:old.stockLog.map(m=>({...m,productId:old.products[0].id}))});
 });
 
-test(engine+': folder setup writes a verified version, checks changes and stops',async t=>{
+test(engine+': folder setup writes a verified version, checks resumed and scheduled changes and stops',async t=>{
   const browser=await launch();
   t.after(()=>browser.close());
   const page=await browser.newPage();
@@ -383,6 +383,10 @@ test(engine+': folder setup writes a verified version, checks changes and stops'
       if(ms===900000)window.runBackup=fn;
       return timer(fn,ms,...args);
     };
+    const now=Date.now.bind(Date);
+    let offset=0;
+    Date.now=()=>now()+offset;
+    window.advanceBackupClock=()=>{offset+=16*60*1000;};
     window.copies=[];
     window.showDirectoryPicker=async()=>({
       async getFileHandle(name,options){
@@ -406,11 +410,23 @@ test(engine+': folder setup writes a verified version, checks changes and stops'
     const {localRequest}=await import('./local.mjs');
     await localRequest('/commands',JSON.stringify({type:'product',key:'a'.repeat(24),rev:0,
       payload:{sku:'UNIT',name:'Cup',stock:'4',price:'5',cost:'3',tax:'0',reorder:'0'}}));
-    window.runBackup();
+    window.advanceBackupClock();
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
   });
   await page.getByText(/Verified .*revision 1/).waitFor();
-  await page.getByRole('button',{name:'Stop backups'}).click();
   assert.equal(await page.evaluate(()=>window.copies.length),2);
+  await page.evaluate(async()=>{
+    const {localRequest}=await import('./local.mjs');
+    await localRequest('/commands',JSON.stringify({type:'product',key:'b'.repeat(24),rev:1,
+      payload:{sku:'NEXT',name:'Bowl',stock:'1',price:'7',cost:'3',tax:'0',reorder:'0'}}));
+    window.runBackup();
+  });
+  await page.getByText(/Verified .*revision 2/).waitFor();
+  assert.equal(await page.evaluate(()=>window.copies.length),3);
+  await page.getByRole('button',{name:'Stop backups'}).click();
+  await page.evaluate(()=>{window.advanceBackupClock();window.dispatchEvent(new Event('focus'));window.runBackup();});
+  assert.equal(await page.evaluate(()=>window.copies.length),3);
   await page.getByRole('button',{name:'Set up folder backups'}).waitFor();
 });
 

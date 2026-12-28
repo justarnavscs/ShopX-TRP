@@ -2,7 +2,7 @@
 // Never put company data, queries, exports or third-party responses in this cache.
 const scope=new URL('./',self.location.href);
 const prefix='shopx-desk:'+scope.pathname+':';
-const version='f8314862b80909545d03b1db';
+const version='3f112012ccb2e8fb819f1701';
 const key=prefix+version;
 const files=['./','./app.mjs','./core.mjs','./paper-receipt.mjs','./local.mjs','./domain.mjs','./erp.mjs','./drive.mjs','./khata.mjs','./books.mjs','./books-ui.mjs','./styles.css',
   './branding.mjs','./android-backup.mjs','./counter.mjs','./counter-ui.mjs','./scan-camera.mjs','./scan-decoder.mjs','./zxing-counter.mjs','./zxing-counter-LICENSE.txt',
