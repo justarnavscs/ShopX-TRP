@@ -34,7 +34,7 @@ trap 'rm -rf -- "$stage_tmp"' 0
 trap 'exit 1' HUP INT TERM
 stage="$stage_tmp/deb"
 package=shopx-trp-solo
-runtime="$stage/opt/$package"
+runtime="$stage/usr/lib/$package"
 app="$runtime/resources/app"
 mkdir -p "$runtime" "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" \
   "$stage/usr/share/icons/hicolor/512x512/apps" "$stage/usr/share/doc/$package"
@@ -62,7 +62,7 @@ self=$(readlink -f -- "$0")
 exec "$(dirname -- "$self")/electron" "$@"
 APP
 chmod 755 "$runtime/launch-shopx"
-ln -s "../../opt/$package/launch-shopx" "$stage/usr/bin/$package"
+ln -s "../lib/$package/launch-shopx" "$stage/usr/bin/$package"
 cat > "$stage/usr/share/applications/$package.desktop" <<DESKTOP
 [Desktop Entry]
 Version=1.0
