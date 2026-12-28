@@ -361,3 +361,45 @@ test(engine+': prior-version encrypted rename imports into a separate company an
   assert.equal(current.companies.length,2);
   assert.deepEqual(current.workspace,{...old,rev:0,members:[],stockLog:old.stockLog.map(m=>({...m,productId:old.products[0].id}))});
 });
+
+test(engine+': folder setup writes a verified version, checks changes and stops',async t=>{
+  const browser=await launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(18000);
+  await page.addInitScript(()=>{
+    const timer=window.setInterval.bind(window);
+    window.setInterval=(fn,ms,...args)=>{
+      if(ms===900000)window.runBackup=fn;
+      return timer(fn,ms,...args);
+    };
+    window.copies=[];
+    window.showDirectoryPicker=async()=>({
+      async getFileHandle(name,options){
+        if(!options?.create)throw new DOMException('missing','NotFoundError');
+        let bytes;
+        return {
+          async createWritable(){return {async write(data){bytes=data;},async close(){window.copies.push(bytes);}};},
+          async getFile(){return new Blob([bytes]);}
+        };
+      }
+    });
+  });
+  await page.goto(origin+'#settings');
+  await page.getByRole('button',{name:'Set up folder backups'}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Backup passphrase').fill('synthetic folder pass');
+  await dialog.getByLabel('Confirm passphrase').fill('synthetic folder pass');
+  await dialog.getByRole('button',{name:'Choose folder and start'}).click();
+  await page.getByText(/Verified .*revision 0/).waitFor();
+  await page.evaluate(async()=>{
+    const {localRequest}=await import('./local.mjs');
+    await localRequest('/commands',JSON.stringify({type:'product',key:'a'.repeat(24),rev:0,
+      payload:{sku:'UNIT',name:'Cup',stock:'4',price:'5',cost:'3',tax:'0',reorder:'0'}}));
+    window.runBackup();
+  });
+  await page.getByText(/Verified .*revision 1/).waitFor();
+  await page.getByRole('button',{name:'Stop backups'}).click();
+  assert.equal(await page.evaluate(()=>window.copies.length),2);
+  await page.getByRole('button',{name:'Set up folder backups'}).waitFor();
+});
