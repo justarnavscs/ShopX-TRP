@@ -449,3 +449,57 @@ test(engine+' command finder: recent screens and keyboard navigation',async t=>{
   await page.waitForURL('**/#inventory');
   await fit(page);
 });
+
+ test(engine+' keyboard-only journal creation and persisted register',async t=>{
+ const browser=await launch();t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width:1366,height:844}});page.setDefaultTimeout(18000);
+ await page.goto(origin);await page.getByText('Ready offline',{exact:true}).waitFor();
+
+  const tabTo=async locator=>{
+    await locator.waitFor();
+    for(let i=0;i<90;i++){
+      if(await locator.evaluate(e=>e===document.activeElement))return;
+      await page.keyboard.press('Tab');
+    }
+    assert.fail('Cannot reach '+locator+' by keyboard');
+  };
+  const activate=async locator=>{await tabTo(locator);await page.keyboard.press('Enter');};
+  const choose=async(locator,label)=>{
+    await tabTo(locator);
+    await page.keyboard.press('Home');
+    for(let i=0;i<100;i++){
+      if(await locator.evaluate((e,t)=>e.selectedOptions[0]?.text.trim()===t,label))return;
+      await page.keyboard.press('ArrowDown');
+    }
+    assert.fail('Cannot reach ledger '+label+' by keyboard');
+  };
+  await activate(page.getByRole('link',{name:'Vouchers',exact:true}));
+  await activate(page.getByRole('button',{name:'New voucher',exact:true}));
+  const dialog=page.getByRole('dialog');
+  const narration=dialog.getByLabel('Narration',{exact:true});
+  await tabTo(narration);
+  await page.keyboard.type('Keyboard funding fixture');
+  const rows=dialog.locator('[data-voucher-line]');
+  await choose(rows.nth(0).getByLabel('Ledger',{exact:true}),'Cash');
+  await tabTo(rows.nth(0).getByLabel('Amount (₹)',{exact:true}));
+  await page.keyboard.type('125.50');
+  await choose(rows.nth(1).getByLabel('Ledger',{exact:true}),'Capital');
+  await tabTo(rows.nth(1).getByLabel('Amount (₹)',{exact:true}));
+  await page.keyboard.type('125.50');
+  assert.match(await dialog.locator('#posting-check').innerText(),/125[.]50/);
+  await activate(dialog.getByRole('button',{name:'Save voucher',exact:true}));
+  await dialog.getByText(/Keyboard funding fixture/).waitFor();
+  assert.match(await dialog.innerText(),/Cash[\s\S]*125[.]50[\s\S]*Capital[\s\S]*125[.]50/);
+  await page.addInitScript(()=>{});
+  await page.evaluate(()=>{window.print=()=>{window.__voucherPrint=true;};});
+  await activate(dialog.getByRole('button',{name:'Print / save PDF',exact:true}));
+  assert.equal(await page.evaluate(()=>window.__voucherPrint),true);
+  await page.emulateMedia({media:'print'});
+  assert.equal(await dialog.isVisible(),true);
+  assert.match(await dialog.innerText(),/Keyboard funding fixture/);
+  await page.emulateMedia({media:'screen'});
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.getByText('Keyboard funding fixture',{exact:true}).waitFor();
+
+});
