@@ -51,6 +51,20 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth "$RUNNER_TEMP/shopx-solo-ci.deb"
+      - name: Verify sandbox helper on installed filesystem
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          runtime=/opt/shopx-trp-solo
+          helper="$runtime/chrome-sandbox"
+          test -f "$helper" && test ! -L "$helper" && test -x "$helper"
+          test "$(stat -c '%u:%g:%a' "$helper")" = '0:0:4755'
+          test "$(stat -c '%u:%g:%a' "$runtime/electron")" = '0:0:755'
+          for directory in /opt "$runtime"; do
+            test -d "$directory" && test ! -L "$directory"
+            test "$(stat -c '%u:%g:%a' "$directory")" = '0:0:755'
+          done
       - name: Exercise the installed app as the runner user
         env:
           DEBUG: pw:browser
