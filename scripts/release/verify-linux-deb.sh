@@ -30,7 +30,7 @@ for hook in preinst postinst prerm postrm; do
 done
 LC_ALL=C dpkg-deb --contents "$deb" > "$tmp/contents"
 # Validate archive metadata, not the ownership after unprivileged extraction.
-LC_ALL=C awk -v helper="./opt/$package/chrome-sandbox" '
+LC_ALL=C awk -v helper="./usr/lib/$package/chrome-sandbox" '
   $6 == helper { count++; if ($1 != "-rwsr-xr-x" || $2 != "root/root" || NF != 6) bad=1 }
   $6 != helper && ($1 ~ /[sS]/) { bad=1 }
   END { exit !(count == 1 && !bad) }
