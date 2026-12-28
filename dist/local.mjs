@@ -54,7 +54,7 @@ async function transaction(mode,fn) {
     throw error;
   }
 }
-const valid = s => {
+export const valid = s => {
   validateBackup(s);
   validateErp(s);
   let debits=0n;

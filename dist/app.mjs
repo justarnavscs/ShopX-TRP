@@ -1,3 +1,4 @@
+import {valid as validateWorkspace} from './local.mjs';
 import {paperReceipt} from './paper-receipt.mjs';
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 import {METHODS,SPLIT_METHODS,salePayments,PERMISSIONS,accountKeys,money,today,id,initializeMoneyCore,moneyEngine,requireThat,blank,priced,outstanding,billStatus,stockState,balances,dateOffset,validateBackup,validDate,toCount,toCents,cashMovement} from './core.mjs';
@@ -5,7 +6,7 @@ import {localRequest,pickCompany,newCompany,importCompany} from './local.mjs';
 import {counterView} from './counter-ui.mjs';
 import {matchCode,validProductPhoto,productThumbnail} from './counter.mjs';
 import {amountDue,aging,report} from './erp.mjs';
-import {drive,loadIdentity,connectDrive,disconnectDrive,driveConnected,driveClientIdKey,validClientId,sealBackup,unsealBackup} from './drive.mjs';
+import {drive,loadIdentity,connectDrive,disconnectDrive,driveConnected,driveClientIdKey,validClientId,verifiedBackup,unsealBackup} from './drive.mjs';
 import {ledgerIndex,ledgerName,centreName} from './books.mjs';
 import {customerKhata,khataDraft,khataMoney,khataStatus} from './khata.mjs';
 import {booksUi} from './books-ui.mjs';
@@ -966,7 +967,7 @@ const formHandlers = {
     permitted('settings');
     requireThat(data.pass===data.confirm,'Check that the passphrases match.');
     requireThat(!storageError&&!working&&!pendingWrite,'Finish or retry the current change before backing up.');
-    const sealed=await sealBackup(state,data.pass);
+    const sealed=await verifiedBackup(state,data.pass,validateWorkspace);
     if(androidFileBackup){
       const saved=await androidBackup('save',sealed);
       return saved?'Encrypted file written to your selected location. Keep your passphrase separately.':'';
@@ -987,10 +988,9 @@ const formHandlers = {
     requireThat(driveConnected(),'Connect Google Drive again.');
     requireThat(!storageError&&!working&&!pendingWrite,'Finish or retry the current change before backing up.');
     const snapshot=structuredClone(state);
-    const sealed=await sealBackup(snapshot,data.pass);
-    await drive.save(sealed);
+    await verifiedBackup(snapshot,data.pass,validateWorkspace,drive);
     await driveBackups();
-    toast('Encrypted backup saved to Google Drive.');
+    toast('Drive backup verified by downloading and decrypting it.');
   },
   async 'drive-restore'(data,element) {
     permitted('settings');
