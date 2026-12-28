@@ -256,6 +256,7 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
  snapshot.store.name='Synthetic Drive company';
  const pass='private fixture backup passphrase';
  const encrypted=await sealBackup(snapshot,pass);
+ let remoteRevision='first';
  const browser=await launch();
  t.after(()=>browser.close());
  const page=await browser.newPage({viewport:{width:1024,height:850}});
@@ -270,7 +271,11 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
    const headers={'access-control-allow-origin':new URL(origin).origin,'access-control-allow-headers':'authorization','access-control-allow-methods':'GET, OPTIONS'};
    if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
    const u=new URL(route.request().url());
-   const body=u.searchParams.get('alt')==='media'?encrypted:JSON.stringify({files:[{id:'mock-file',name:'Synthetic encrypted backup'}]});
+   const body=u.searchParams.get('alt')==='media'?encrypted:JSON.stringify(
+     u.pathname.endsWith('/mock-file')?{id:'mock-file',headRevisionId:remoteRevision,trashed:false,appProperties:{shopx:'shopx-trp-encrypted-v1'}}:
+     u.searchParams.get('pageToken')==='older'?
+     {files:[{id:'mock-file',headRevisionId:remoteRevision,name:'Synthetic encrypted backup',size:'423',createdTime:'2026-01-02T12:00:00Z'}]}:
+     {files:[{id:'recent-file',headRevisionId:'recent',name:'Recent copy'}],nextPageToken:'older'});
    return route.fulfill({headers,contentType:'application/json',body});
  });
  await page.goto(origin+'#settings');
@@ -282,15 +287,28 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
  await dialog.getByRole('button',{name:'Close dialog'}).click();
  await page.getByRole('button',{name:'Google Drive backups',exact:true}).click();
  await dialog.getByRole('button',{name:'Connect Google Drive',exact:true}).click();
- async function unlock(){
+ async function unlock(changeAfterSelection=false){
+   await dialog.getByRole('button',{name:'Older backups'}).click();
+   await dialog.getByText('423 B',{exact:true}).waitFor();
+   await dialog.getByRole('button',{name:'Newer backups'}).click();
+   await dialog.getByText('Recent copy',{exact:true}).waitFor();
+   await dialog.getByRole('button',{name:'Older backups'}).click();
+   await dialog.getByText('Synthetic encrypted backup',{exact:true}).waitFor();
    await dialog.getByRole('button',{name:'Restore',exact:true}).click();
+   if(changeAfterSelection)remoteRevision='second';
    await dialog.getByLabel('Backup passphrase').fill(pass);
    await dialog.getByRole('button',{name:'Review encrypted backup',exact:true}).click();
+   if(changeAfterSelection){
+     await dialog.getByText('This Drive backup changed. Reopen Drive history and select the copy again.').waitFor();
+     assert.equal(await dialog.getByRole('button',{name:'Import this backup'}).count(),0);
+     assert.equal(await page.locator('#store-name').textContent(),original);
+     return;
+   }
    await dialog.getByRole('heading',{name:'Confirm workspace import'}).waitFor();
    await dialog.getByText(/Synthetic Drive company/).waitFor();
    assert.equal(await page.locator('#store-name').textContent(),original);
  }
- await unlock();
+ await unlock(true);
  await dialog.getByRole('button',{name:'Close dialog'}).click();
  await page.locator('#company-picker').click();
  assert.equal(await dialog.locator('[data-action="company-switch"]').count(),1);
@@ -300,4 +318,118 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
  await dialog.getByRole('button',{name:'Import this backup'}).click();
  await page.getByText('Backup restored as a separate company.').waitFor();
  assert.equal(await page.locator('#store-name').textContent(),'Synthetic Drive company');
+});
+
+test(engine+': rejected encrypted restore preserves the active IndexedDB company and roster after reload',async t=>{
+  const browser=await launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.goto(origin);
+  await page.getByText('Ready offline',{exact:true}).waitFor();
+  const before=await page.evaluate(async()=>{
+    const {localRequest}=await import('./local.mjs');
+    return localRequest('/workspace');
+  });
+  const failure=await page.evaluate(async()=>{
+    const {importCompany}=await import('./local.mjs');
+    const {blank,saveProduct,createBill}=await import('./core.mjs');
+    const {migrate}=await import('./erp.mjs');
+    const {sealBackup,unsealBackup}=await import('./drive.mjs');
+    const s=migrate(blank('Invalid synthetic import'));
+    const p=saveProduct(s,{sku:'C',name:'Cup',stock:'3',price:'22',cost:'9',tax:'0',reorder:'1'});
+    createBill(s,[{id:p.id,quantity:1}],{method:'Cash'});
+    s.journal=[];
+    const pass='synthetic browser test';
+    const decoded=await unsealBackup(await sealBackup(s,pass),pass);
+    try{await importCompany(decoded);return 'accepted';}catch(e){return e.message;}
+  });
+  assert.match(failure,/reconcile/);
+  await page.reload();
+  const after=await page.evaluate(async()=>{
+    const {localRequest}=await import('./local.mjs');
+    return localRequest('/workspace');
+  });
+  assert.deepEqual(after,before);
+});
+
+test(engine+': prior-version encrypted rename imports into a separate company and survives reload',async t=>{
+  const browser=await launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.goto(origin);
+  await page.getByText('Ready offline',{exact:true}).waitFor();
+  const raw=await (await import('node:fs/promises')).readFile(new URL('../fixtures/legacy-rename.json',import.meta.url),'utf8');
+  const old=await page.evaluate(async file=>{
+    const {unsealBackup}=await import('./drive.mjs');
+    const {importCompany}=await import('./local.mjs');
+    const data=await unsealBackup(file,'synthetic legacy fixture');
+    await importCompany(data);
+    return data;
+  },raw);
+  await page.reload();
+  const current=await page.evaluate(async()=> (await import('./local.mjs')).localRequest('/workspace'));
+  assert.equal(current.companies.length,2);
+  assert.deepEqual(current.workspace,{...old,rev:0,members:[],stockLog:old.stockLog.map(m=>({...m,productId:old.products[0].id}))});
+});
+
+test(engine+': folder setup writes a verified version, checks changes and stops',async t=>{
+  const browser=await launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(18000);
+  await page.addInitScript(()=>{
+    const timer=window.setInterval.bind(window);
+    window.setInterval=(fn,ms,...args)=>{
+      if(ms===900000)window.runBackup=fn;
+      return timer(fn,ms,...args);
+    };
+    window.copies=[];
+    window.showDirectoryPicker=async()=>({
+      async getFileHandle(name,options){
+        if(!options?.create)throw new DOMException('missing','NotFoundError');
+        let bytes;
+        return {
+          async createWritable(){return {async write(data){bytes=data;},async close(){window.copies.push(bytes);}};},
+          async getFile(){return new Blob([bytes]);}
+        };
+      }
+    });
+  });
+  await page.goto(origin+'#settings');
+  await page.getByRole('button',{name:'Set up folder backups'}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Backup passphrase').fill('synthetic folder pass');
+  await dialog.getByLabel('Confirm passphrase').fill('synthetic folder pass');
+  await dialog.getByRole('button',{name:'Choose folder and start'}).click();
+  await page.getByText(/Verified .*revision 0/).waitFor();
+  await page.evaluate(async()=>{
+    const {localRequest}=await import('./local.mjs');
+    await localRequest('/commands',JSON.stringify({type:'product',key:'a'.repeat(24),rev:0,
+      payload:{sku:'UNIT',name:'Cup',stock:'4',price:'5',cost:'3',tax:'0',reorder:'0'}}));
+    window.runBackup();
+  });
+  await page.getByText(/Verified .*revision 1/).waitFor();
+  await page.getByRole('button',{name:'Stop backups'}).click();
+  assert.equal(await page.evaluate(()=>window.copies.length),2);
+  await page.getByRole('button',{name:'Set up folder backups'}).waitFor();
+});
+
+
+test(engine+' command finder: recent screens and keyboard navigation',async t=>{
+  const browser=await launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1366,height:844}});
+  await page.goto(origin);
+  await page.getByText('Ready offline',{exact:true}).waitFor();
+  await page.locator('#navigation a[href="#inventory"]').click();
+  await page.locator('#navigation a[href="#overview"]').click();
+  await page.locator('#quick-find').click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByText('Recently opened',{exact:true}).waitFor();
+  await dialog.getByLabel('Screen or record').fill('Inventory');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await dialog.getByRole('link',{name:'Inventory',exact:true}).evaluate(e=>e===document.activeElement),true);
+  await page.keyboard.press('Enter');
+  await page.waitForURL('**/#inventory');
+  await fit(page);
 });

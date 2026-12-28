@@ -2,11 +2,11 @@
 // Never put company data, queries, exports or third-party responses in this cache.
 const scope=new URL('./',self.location.href);
 const prefix='shopx-desk:'+scope.pathname+':';
-const version='722c7cf3c279451074a36384';
+const version='f8314862b80909545d03b1db';
 const key=prefix+version;
 const files=['./','./app.mjs','./core.mjs','./paper-receipt.mjs','./local.mjs','./domain.mjs','./erp.mjs','./drive.mjs','./khata.mjs','./books.mjs','./books-ui.mjs','./styles.css',
   './branding.mjs','./android-backup.mjs','./counter.mjs','./counter-ui.mjs','./scan-camera.mjs','./scan-decoder.mjs','./zxing-counter.mjs','./zxing-counter-LICENSE.txt',
-  './shopx-money.wasm','./manifest.webmanifest','./icon.svg','./icon-192.png','./icon-512.png','./MIT.txt','./Apache-2.0.txt'];
+  './shopx-money.wasm','./manifest.webmanifest','./icon.svg','./icon-192.png','./icon-512.png','./MIT.txt','./Apache-2.0.txt','./native-readiness.mjs'];
 const allowed=new Set(files.map(path=>new URL(path,scope).href));
 async function install() {
   // A new cache has its own release fingerprint. Never retire the last working
