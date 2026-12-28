@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
-import {blank,validateBackup,id,requireThat,outstanding} from './core.mjs';
+import {blank,prepareRecovery,validateWorkspaceShape,id,requireThat,outstanding} from './core.mjs';
 import {execute,publicCheck,candidates,commandReply,AppError} from './domain.mjs';
 import {migrate,erpAction,saleParty,validateErp} from './erp.mjs';
 
@@ -54,8 +54,20 @@ async function transaction(mode,fn) {
     throw error;
   }
 }
-const valid = s => {
-  validateBackup(s);
+// Verify a real committed read/write transaction in the same database as the
+// business records, without altering a company or leaving a probe record.
+export async function probeNativeStorage() {
+  const probeId='native-readiness:'+id();
+  await transaction('readwrite',async ({companies,writes})=>{
+    const company=await req(companies.get(active));
+    requireThat(company&&!company.sample,'Local company unavailable.');
+    await req(writes.add({id:probeId,probe:true}));
+    requireThat((await req(writes.get(probeId)))?.probe===true,'Local storage write could not be verified.');
+    await req(writes.delete(probeId));
+  });
+}
+export const valid = (s,recovery=true) => {
+  if(recovery)s=prepareRecovery(s);else validateWorkspaceShape(s);
   validateErp(s);
   let debits=0n;
   const limit=BigInt(Number.MAX_SAFE_INTEGER);
@@ -111,7 +123,7 @@ async function workspace() {
       await req(companies.add(entry));
     }
     const roster=await req(companies.getAll());
-    return {workspace:valid(migrate(entry.workspace)),access,
+    return {workspace:valid(migrate(entry.workspace),false),access,
       company:{id:entry.id,sample:entry.sample},
       companies:roster.filter(c=>!c.sample).map(({id,name})=>({id,name}))};
   });
@@ -171,7 +183,7 @@ export async function localRequest(path,body) {
       if (before.rev!==data.rev) throw new AppError(409,'This company changed in another tab. Refresh and review before retrying.');
       const {next,result}=apply(before,data.type,data.payload);
       next.rev=data.rev+1;
-      valid(next);
+      valid(next,data.type==='restore');
       await req(companies.put({...entry,name:next.store.name,workspace:next}));
       // Do not keep duplicate copies of financial records in the retry register.
       await req(writes.put({id:writeKey,fingerprint,result,at:Date.now()}));
