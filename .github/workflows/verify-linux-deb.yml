@@ -58,13 +58,20 @@ jobs:
           test "$(id -u)" -ne 0
           runtime=/opt/shopx-trp-solo
           helper="$runtime/chrome-sandbox"
+          stat -c '%n owner=%u:%g mode=%a type=%F' /opt "$runtime" "$helper" "$runtime/electron"
           test -f "$helper" && test ! -L "$helper" && test -x "$helper"
           test "$(stat -c '%u:%g:%a' "$helper")" = '0:0:4755'
-          test "$(stat -c '%u:%g:%a' "$runtime/electron")" = '0:0:755'
-          for directory in /opt "$runtime"; do
-            test -d "$directory" && test ! -L "$directory"
-            test "$(stat -c '%u:%g:%a' "$directory")" = '0:0:755'
+          test -f "$runtime/electron" && test ! -L "$runtime/electron" && test -x "$runtime/electron"
+          for entry in /opt "$runtime" "$runtime/electron"; do
+            test ! -L "$entry"
+            test "$(stat -c '%u:%g' "$entry")" = '0:0'
+            mode=$(stat -c '%a' "$entry")
+            # Permit only non-privileged, non-group/world-writable modes
+            # (root-owned 0555 is as safe as 0755).
+            (( (8#$mode & 06022) == 0 ))
+            test -x "$entry"
           done
+          test -d /opt && test -d "$runtime"
       - name: Exercise the installed app as the runner user
         env:
           DEBUG: pw:browser
