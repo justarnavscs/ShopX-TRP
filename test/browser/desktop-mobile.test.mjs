@@ -403,3 +403,23 @@ test(engine+': folder setup writes a verified version, checks changes and stops'
   assert.equal(await page.evaluate(()=>window.copies.length),2);
   await page.getByRole('button',{name:'Set up folder backups'}).waitFor();
 });
+
+
+test(engine+' command finder: recent screens and keyboard navigation',async t=>{
+  const browser=await launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1366,height:844}});
+  await page.goto(origin);
+  await page.getByText('Ready offline',{exact:true}).waitFor();
+  await page.locator('#navigation a[href="#inventory"]').click();
+  await page.locator('#navigation a[href="#overview"]').click();
+  await page.locator('#quick-find').click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByText('Recently opened',{exact:true}).waitFor();
+  await dialog.getByLabel('Screen or record').fill('Inventory');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await dialog.getByRole('link',{name:'Inventory',exact:true}).evaluate(e=>e===document.activeElement),true);
+  await page.keyboard.press('Enter');
+  await page.waitForURL('**/#inventory');
+  await fit(page);
+});
