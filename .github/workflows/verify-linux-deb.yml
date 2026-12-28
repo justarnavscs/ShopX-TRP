@@ -1,0 +1,62 @@
+name: Verify installed Linux DEB
+on:
+  push:
+    paths:
+      - '.github/workflows/verify-linux-deb.yml'
+      - 'packaging/**'
+      - 'scripts/release/**'
+      - 'dist/**'
+      - 'package*.json'
+      - 'stamp.mjs'
+  pull_request:
+    paths:
+      - '.github/workflows/verify-linux-deb.yml'
+      - 'packaging/**'
+      - 'scripts/release/**'
+      - 'dist/**'
+      - 'package*.json'
+      - 'stamp.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  installed-deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install locked test harness
+        run: npm ci --ignore-scripts
+      - name: Build and inspect candidate DEB
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/electron-v45.7.0-linux-x64.zip"
+          deb="$RUNNER_TEMP/shopx-solo-ci.deb"
+          version=$(node -p 'require("./package.json").version')
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            --proto '=https' 'https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-linux-x64.zip' -o "$runtime"
+          sh packaging/linux/build-deb.sh "$version" "$runtime" "$deb"
+          sha=$(sha256sum "$deb" | cut -d' ' -f1)
+          sh scripts/release/verify-linux-deb.sh "$deb" "$sha" shopx-trp-solo "$version" amd64
+      - name: Install the verified package and local virtual display
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth "$RUNNER_TEMP/shopx-solo-ci.deb"
+      - name: Exercise the installed app as the runner user
+        env:
+          DEBUG: pw:browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' \
+            node scripts/release/test-installed-linux-solo.mjs deb /usr/bin/shopx-trp-solo shopx-app://desk "$version"
