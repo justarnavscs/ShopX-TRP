@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
-import {blank,validateBackup,validateWorkspaceShape,id,requireThat,outstanding} from './core.mjs';
+import {blank,prepareRecovery,validateWorkspaceShape,id,requireThat,outstanding} from './core.mjs';
 import {execute,publicCheck,candidates,commandReply,AppError} from './domain.mjs';
 import {migrate,erpAction,saleParty,validateErp} from './erp.mjs';
 
@@ -55,7 +55,7 @@ async function transaction(mode,fn) {
   }
 }
 export const valid = (s,recovery=true) => {
-  if(recovery)validateBackup(s);else validateWorkspaceShape(s);
+  if(recovery)s=prepareRecovery(s);else validateWorkspaceShape(s);
   validateErp(s);
   let debits=0n;
   const limit=BigInt(Number.MAX_SAFE_INTEGER);

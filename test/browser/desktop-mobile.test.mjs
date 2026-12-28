@@ -341,3 +341,23 @@ test(engine+': rejected encrypted restore preserves the active IndexedDB company
   });
   assert.deepEqual(after,before);
 });
+
+test(engine+': prior-version encrypted rename imports into a separate company and survives reload',async t=>{
+  const browser=await launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.goto(origin);
+  await page.getByText('Ready offline',{exact:true}).waitFor();
+  const raw=await (await import('node:fs/promises')).readFile(new URL('../fixtures/legacy-rename.json',import.meta.url),'utf8');
+  const old=await page.evaluate(async file=>{
+    const {unsealBackup}=await import('./drive.mjs');
+    const {importCompany}=await import('./local.mjs');
+    const data=await unsealBackup(file,'synthetic legacy fixture');
+    await importCompany(data);
+    return data;
+  },raw);
+  await page.reload();
+  const current=await page.evaluate(async()=> (await import('./local.mjs')).localRequest('/workspace'));
+  assert.equal(current.companies.length,2);
+  assert.deepEqual(current.workspace,{...old,rev:0,members:[],stockLog:old.stockLog.map(m=>({...m,productId:old.products[0].id}))});
+});
