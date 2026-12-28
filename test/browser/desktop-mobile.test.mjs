@@ -256,6 +256,7 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
  snapshot.store.name='Synthetic Drive company';
  const pass='private fixture backup passphrase';
  const encrypted=await sealBackup(snapshot,pass);
+ let remoteRevision='first';
  const browser=await launch();
  t.after(()=>browser.close());
  const page=await browser.newPage({viewport:{width:1024,height:850}});
@@ -270,9 +271,11 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
    const headers={'access-control-allow-origin':new URL(origin).origin,'access-control-allow-headers':'authorization','access-control-allow-methods':'GET, OPTIONS'};
    if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
    const u=new URL(route.request().url());
-   const body=u.searchParams.get('alt')==='media'?encrypted:JSON.stringify(u.searchParams.get('pageToken')==='older'?
-     {files:[{id:'mock-file',name:'Synthetic encrypted backup',size:'423',createdTime:'2026-01-02T12:00:00Z'}]}:
-     {files:[{id:'recent-file',name:'Recent copy'}],nextPageToken:'older'});
+   const body=u.searchParams.get('alt')==='media'?encrypted:JSON.stringify(
+     u.pathname.endsWith('/mock-file')?{id:'mock-file',headRevisionId:remoteRevision,trashed:false,appProperties:{shopx:'shopx-trp-encrypted-v1'}}:
+     u.searchParams.get('pageToken')==='older'?
+     {files:[{id:'mock-file',headRevisionId:remoteRevision,name:'Synthetic encrypted backup',size:'423',createdTime:'2026-01-02T12:00:00Z'}]}:
+     {files:[{id:'recent-file',headRevisionId:'recent',name:'Recent copy'}],nextPageToken:'older'});
    return route.fulfill({headers,contentType:'application/json',body});
  });
  await page.goto(origin+'#settings');
@@ -284,7 +287,7 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
  await dialog.getByRole('button',{name:'Close dialog'}).click();
  await page.getByRole('button',{name:'Google Drive backups',exact:true}).click();
  await dialog.getByRole('button',{name:'Connect Google Drive',exact:true}).click();
- async function unlock(){
+ async function unlock(changeAfterSelection=false){
    await dialog.getByRole('button',{name:'Older backups'}).click();
    await dialog.getByText('423 B',{exact:true}).waitFor();
    await dialog.getByRole('button',{name:'Newer backups'}).click();
@@ -292,13 +295,20 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
    await dialog.getByRole('button',{name:'Older backups'}).click();
    await dialog.getByText('Synthetic encrypted backup',{exact:true}).waitFor();
    await dialog.getByRole('button',{name:'Restore',exact:true}).click();
+   if(changeAfterSelection)remoteRevision='second';
    await dialog.getByLabel('Backup passphrase').fill(pass);
    await dialog.getByRole('button',{name:'Review encrypted backup',exact:true}).click();
+   if(changeAfterSelection){
+     await dialog.getByText('This Drive backup changed. Reopen Drive history and select the copy again.').waitFor();
+     assert.equal(await dialog.getByRole('button',{name:'Import this backup'}).count(),0);
+     assert.equal(await page.locator('#store-name').textContent(),original);
+     return;
+   }
    await dialog.getByRole('heading',{name:'Confirm workspace import'}).waitFor();
    await dialog.getByText(/Synthetic Drive company/).waitFor();
    assert.equal(await page.locator('#store-name').textContent(),original);
  }
- await unlock();
+ await unlock(true);
  await dialog.getByRole('button',{name:'Close dialog'}).click();
  await page.locator('#company-picker').click();
  assert.equal(await dialog.locator('[data-action="company-switch"]').count(),1);

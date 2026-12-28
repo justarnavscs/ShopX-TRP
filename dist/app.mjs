@@ -1095,11 +1095,11 @@ const formHandlers = {
     permitted('settings');
     const source=selectedDriveBackup;
     requireThat(driveConnected()&&source,'Select a backup from the Drive list.');
-    const raw=await drive.download(source);
+    const raw=await drive.downloadVersion(source);
     const snapshot=await unsealBackup(raw,data.pass);
     if(!dialog.open||!element.isConnected||selectedDriveBackup!==source)return;
     permitted('settings');
-    selectedDriveBackup='';
+    selectedDriveBackup=null;
     reviewBackup(snapshot);
   },
   async restore(data) {
@@ -1758,7 +1758,7 @@ function featureGuide() {
 }
 
 let currentDriveClient='';
-let selectedDriveBackup='';
+let selectedDriveBackup=null;
 try {const saved=localStorage.getItem(driveClientIdKey)||'';if(validClientId(saved))currentDriveClient=saved;} catch {}
 function driveSetup() {
   return panelHead('Drive connection')+
@@ -1816,6 +1816,7 @@ async function showDrivePage(direction){
       throw new Error('Drive repeated a page. Reopen the list to refresh it.');
     history.tokens.splice(index+1,Infinity,page.next);
     history.index=index;
+    history.files=page.files;
     panel.innerHTML=historyTable(page,index);
     panel.focus();
   } finally {
@@ -1825,7 +1826,7 @@ async function showDrivePage(direction){
 }
 async function driveBackups() {
   const page=await drive.listPage();
-  driveHistory={index:0,tokens:['',page.next],loading:false};
+  driveHistory={index:0,tokens:['',page.next],loading:false,files:page.files};
   openDialog('Google Drive backups','<div class="stack">'+
     panelHead('Encrypted backups',state.store.name,button('Disconnect','drive-disconnect',{kind:'flat'}))+
     form('drive-save',panelGrid([
@@ -1837,7 +1838,9 @@ async function driveBackups() {
     '</div>');
 }
 function restoreDriveDialog(id) {
-  selectedDriveBackup=id;
+  const file=driveHistory?.files.find(file=>file.id===id);
+  requireThat(file,'Reopen Drive history and select a backup version.');
+  selectedDriveBackup=file;
   openDialog('Restore an encrypted backup',form('drive-restore',
     field('Backup passphrase',input('pass',{type:'password',required:true,max:256,extra:'autocomplete="current-password"'})),'Review encrypted backup'));
 }

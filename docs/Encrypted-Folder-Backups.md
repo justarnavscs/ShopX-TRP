@@ -21,3 +21,7 @@ Use synthetic records in a separate test profile. Record a sale, save version A,
 Earlier versions recorded SKU codes on stock movements without permanent product IDs. Recovery can use unambiguous document references or a single supported rename to bind those movements. It keeps historical codes and amounts intact. If identity is unclear, import stops before saving. Preserve the original file and recover another verified version or review the source catalog in isolation. Do not guess by name, price or quantity.
 
 For Solo, review the encrypted file in Settings and import it as a separate company. Check that the original company is still available in the company picker.
+
+## Review a Drive copy
+
+In a local workspace with Google Drive connected, open backup history and select the copy you want. If the selected file was replaced, moved to Trash, or changed during download, ShopX stops before the import review. Reopen history to choose the current copy or an earlier backup file. Restoring an accepted copy creates a separate local company. Shared Team recovery uses the encrypted file in Settings on an empty Team host.
