@@ -43,7 +43,7 @@ using native FUSE. Do not substitute its unpacked files.
 
 Disable the VM’s external network before launching the app, after installing the
 dependencies, to confirm a fully offline boot. In the source checkout of the candidate's exact commit, use the locked
-Playwright test dependency (`npm ci --ignore-scripts`). The test will execute
+Playwright test dependency (`npm ci --ignore-scripts`). The hosted DEB workflow also repeats the smoke test from a cold profile inside a separate Linux network namespace containing only loopback, with no IPv4 or IPv6 default route. This does not replace the physical-device drill. The test will execute
 the bundled desktop runtime and create/delete an isolated synthetic profile;
 it does not read another user's browser profile, create real books or issue
 payment requests.

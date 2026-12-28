@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 import assert from 'node:assert/strict';
-import {constants} from 'node:fs';
+import {constants,readlinkSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {access,mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -12,6 +12,16 @@ import {_electron} from 'playwright';
 const [kind,exe,expectedOrigin,version]=process.argv.slice(2);
 assert.equal(process.platform,'linux','The Linux gate needs a Linux desktop');
 assert.notEqual(process.getuid?.(),0,'Run the application as a non-root desktop user');
+if(process.env.SHOPX_HOST_NETNS){
+  assert.notEqual(readlinkSync('/proc/self/ns/net'),process.env.SHOPX_HOST_NETNS,'Test must run in a separate network namespace');
+  const ip=(...args)=>execFileSync('ip',args,{encoding:'utf8'}).trim();
+  const links=ip('-o','link','show').split('\n');
+  assert.equal(links.length,1,'Network namespace must contain only loopback');
+  assert.match(links[0],/^\d+: lo:/,'Only loopback is permitted');
+  assert.equal(ip('-4','route','show','default'),'');
+  assert.equal(ip('-6','route','show','default'),'');
+  console.log('Cold-start OS network isolation verified as non-root: only loopback, no default routes.');
+}
 assert.ok(process.env.DISPLAY||process.env.WAYLAND_DISPLAY,'A working desktop session is required');
 assert.ok(['deb','appimage'].includes(kind)&&exe&&isAbsolute(exe)&&expectedOrigin&&process.argv.length===6,
   'Usage: node test-installed-linux-solo.mjs deb|appimage /absolute/path/to/launcher shopx-app://desk MAJOR.MINOR.PATCH');

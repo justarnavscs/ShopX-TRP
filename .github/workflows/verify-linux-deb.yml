@@ -50,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth "$RUNNER_TEMP/shopx-solo-ci.deb"
+          sudo apt-get install -y --no-install-recommends xvfb xauth iproute2 "$RUNNER_TEMP/shopx-solo-ci.deb"
       - name: Verify sandbox helper on installed filesystem
         shell: bash
         run: |
@@ -81,3 +81,25 @@ jobs:
           version=$(node -p 'require("./package.json").version')
           xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' \
             node scripts/release/test-installed-linux-solo.mjs deb /usr/bin/shopx-trp-solo shopx-app://desk "$version"
+
+      - name: Cold-start installed app in isolated network namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          node_path=$(command -v node)
+          version=$("$node_path" -p 'require("./package.json").version')
+          host_ns=$(readlink /proc/self/ns/net)
+          # No veth, bridge, DNS proxy or default route: only loopback is
+          # available. The test harness and Electron both run non-root.
+          sudo /usr/bin/unshare --net -- /bin/bash -eu -c '
+            ip link set lo up
+            test "$(readlink /proc/self/ns/net)" != "$6"
+            test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            exec /usr/sbin/runuser -u "$1" -- /usr/bin/env -i \
+              HOME="$2" USER="$1" LOGNAME="$1" PATH="$3" \
+              SHOPX_HOST_NETNS="$6" DEBUG=pw:browser \
+              /usr/bin/xvfb-run --auto-servernum --server-args="-screen 0 1280x900x24" \
+              "$4" scripts/release/test-installed-linux-solo.mjs deb /usr/bin/shopx-trp-solo shopx-app://desk "$5"
+          ' shopx "$USER" "$HOME" "$(dirname "$node_path"):/usr/bin:/bin:/usr/sbin:/sbin" "$node_path" "$version" "$host_ns"
