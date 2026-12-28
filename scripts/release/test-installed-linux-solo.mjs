@@ -34,6 +34,7 @@ const env={...process.env,...locations};
 for(const key of ['APPIMAGE_EXTRACT_AND_RUN','APPIMAGE_EXTRACT','ELECTRON_RUN_AS_NODE','ELECTRON_DISABLE_SANDBOX',
   'SHOPX_PACKAGE_MAIN','SHOPX_DATA','NODE_OPTIONS'])delete env[key];
 const pageErrors=[];
+const readinessFailures=[];
 let app;
 async function open() {
   app=await _electron.launch({executablePath:exe,args:[],env,cwd:scratch,chromiumSandbox:true,timeout:20000});
@@ -43,7 +44,38 @@ async function open() {
   const external=[];
   await page.route(/^https?:\/\//,async route=>{external.push(route.request().url());await route.abort();});
   await page.getByRole('heading',{name:'Working desk',exact:true}).waitFor();
-  await page.getByText('Ready offline',{exact:true}).waitFor();
+  // If readiness fails, collect bounded diagnostics and attempt the remaining
+  // synthetic checkout/restart checks. The original readiness assertion still
+  // fails the gate below; diagnostic success can never clear a failed indicator.
+  try {
+    await page.getByText('Ready offline',{exact:true}).waitFor();
+  } catch {
+    readinessFailures.push('Ready offline not observed on launch '+(readinessFailures.length+1));
+    const probe=await page.evaluate(async()=>{
+      const state={secureContext:isSecureContext,protocol:location.protocol,
+        label:document.getElementById('offline-status')?.textContent,
+        ready:document.getElementById('offline-status')?.dataset.ready,
+        hasWorkers:!!navigator.serviceWorker,online:navigator.onLine};
+      try {
+        const registrations=await Promise.race([navigator.serviceWorker.getRegistrations(),
+          new Promise((_,reject)=>setTimeout(()=>reject(new Error('Registration probe timeout')),1500))]);
+        state.registrations=registrations.map(r=>({installing:r.installing?.state,
+          waiting:r.waiting?.state,active:r.active?.state}));
+        state.controller=navigator.serviceWorker.controller?.state??null;
+      }catch(e){state.registrationError=String(e);}
+      try{state.cacheNames=await Promise.race([caches.keys(),
+        new Promise((_,reject)=>setTimeout(()=>reject(new Error('Cache probe timeout')),1500))]);}
+      catch(e){state.cacheError=String(e);}
+      state.assets=await Promise.all(['./','./sw.js','./app.mjs','./shopx-money.wasm'].map(async path=>{
+        try{const r=await fetch(path,{cache:'reload',signal:AbortSignal.timeout(1500)});
+          const result={path,status:r.status,type:r.type,contentType:r.headers.get('content-type')};
+          await r.body?.cancel();return result;
+        }catch(e){return {path,error:String(e)};}
+      }));
+      return state;
+    });
+    console.log('Native readiness failure diagnostics (synthetic profile): '+JSON.stringify(probe));
+  }
   const actual=await page.evaluate(()=>location.protocol+'//'+location.host);
   assert.equal(actual,expectedOrigin,'Must have a fixed application origin, not a localhost server');
   assert.equal(await page.evaluate(()=>typeof require==='undefined'&&typeof process==='undefined'),true,'Node exposed to renderer');
@@ -86,6 +118,8 @@ try {
   assert.match(await second.page.locator('#content').innerText(),/SX-00001/);
   assert.deepEqual(second.external,[]);
   assert.deepEqual(pageErrors,[]);
+  console.log('Synthetic installed offline checkout/restart assertions passed; readiness misses: '+readinessFailures.length);
+  assert.deepEqual(readinessFailures,[],'Native offline readiness is required even if checkout and restart persist');
   console.log(`Native Solo ${kind}: offline checkout (₹25.00), stock (3 → 2) and receipt persist after restart`);
 } finally {
   try { await app?.close(); } finally { await rm(scratch,{recursive:true,force:true}); }
