@@ -301,3 +301,35 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
  await page.getByText('Backup restored as a separate company.').waitFor();
  assert.equal(await page.locator('#store-name').textContent(),'Synthetic Drive company');
 });
+
+test(engine+': rejected encrypted restore preserves the active IndexedDB company and roster after reload',async t=>{
+  const browser=await launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.goto(origin);
+  await page.getByText('Ready offline',{exact:true}).waitFor();
+  const before=await page.evaluate(async()=>{
+    const {localRequest}=await import('./local.mjs');
+    return localRequest('/workspace');
+  });
+  const failure=await page.evaluate(async()=>{
+    const {importCompany}=await import('./local.mjs');
+    const {blank,saveProduct,createBill}=await import('./core.mjs');
+    const {migrate}=await import('./erp.mjs');
+    const {sealBackup,unsealBackup}=await import('./drive.mjs');
+    const s=migrate(blank('Invalid synthetic import'));
+    const p=saveProduct(s,{sku:'C',name:'Cup',stock:'3',price:'22',cost:'9',tax:'0',reorder:'1'});
+    createBill(s,[{id:p.id,quantity:1}],{method:'Cash'});
+    s.journal=[];
+    const pass='synthetic browser test';
+    const decoded=await unsealBackup(await sealBackup(s,pass),pass);
+    try{await importCompany(decoded);return 'accepted';}catch(e){return e.message;}
+  });
+  assert.match(failure,/reconcile/);
+  await page.reload();
+  const after=await page.evaluate(async()=>{
+    const {localRequest}=await import('./local.mjs');
+    return localRequest('/workspace');
+  });
+  assert.deepEqual(after,before);
+});
