@@ -41,6 +41,12 @@ mkdir -p "$runtime" "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applicati
 unzip -q "$runtime_zip" -d "$runtime"
 [ "$(cat "$runtime/version")" = "$electron_version" ] || fail 'Wrong bundled Electron version'
 [ -x "$runtime/electron" ] || fail 'Bundled runtime is not executable'
+# Chromium's pinned upstream helper needs root ownership and mode 4755 in the
+# installed DEB. Set archive mode only; dpkg-deb --root-owner-group supplies
+# root ownership. No privileged maintainer hooks or sandbox bypasses.
+helper="$runtime/chrome-sandbox"
+[ -f "$helper" ] && [ ! -L "$helper" ] && [ -x "$helper" ] || fail 'Bundled sandbox helper is missing or unsafe'
+chmod 4755 "$helper"
 rm -f -- "$runtime/resources/default_app.asar"
 mkdir -p "$app/dist"
 cp "$root/packaging/desktop/main.cjs" "$app/main.cjs"
