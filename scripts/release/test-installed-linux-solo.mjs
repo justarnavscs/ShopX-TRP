@@ -72,6 +72,15 @@ async function open() {
           await r.body?.cancel();return result;
         }catch(e){return {path,error:String(e)};}
       }));
+      // A disposable cache confirms whether this scheme is permitted as a
+      // Cache.put request key. Never modify the app's own caches.
+      const probeName='shopx-native-qa-disposable';
+      try {
+        const cache=await caches.open(probeName);
+        await cache.put(new URL('./sw.js',location.href).href,new Response('synthetic probe'));
+        state.cachePut='accepted';
+      }catch(e){state.cachePut=String(e);}
+      finally{try{await caches.delete(probeName);}catch{}}
       return state;
     });
     console.log('Native readiness failure diagnostics (synthetic profile): '+JSON.stringify(probe));
@@ -115,6 +124,8 @@ try {
   await second.page.getByRole('link',{name:'Point of sale',exact:true}).first().click();
   await second.page.getByText('870010 · 2 in stock',{exact:true}).waitFor();
   await second.page.getByRole('link',{name:'Overview',exact:true}).click();
+  await second.page.getByRole('heading',{name:'Working desk',exact:true}).waitFor();
+  await second.page.getByText('SX-00001',{exact:true}).waitFor();
   assert.match(await second.page.locator('#content').innerText(),/SX-00001/);
   assert.deepEqual(second.external,[]);
   assert.deepEqual(pageErrors,[]);
