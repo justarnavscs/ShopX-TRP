@@ -270,7 +270,9 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
    const headers={'access-control-allow-origin':new URL(origin).origin,'access-control-allow-headers':'authorization','access-control-allow-methods':'GET, OPTIONS'};
    if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
    const u=new URL(route.request().url());
-   const body=u.searchParams.get('alt')==='media'?encrypted:JSON.stringify({files:[{id:'mock-file',name:'Synthetic encrypted backup'}]});
+   const body=u.searchParams.get('alt')==='media'?encrypted:JSON.stringify(u.searchParams.get('pageToken')==='older'?
+     {files:[{id:'mock-file',name:'Synthetic encrypted backup',size:'423',createdTime:'2026-01-02T12:00:00Z'}]}:
+     {files:[{id:'recent-file',name:'Recent copy'}],nextPageToken:'older'});
    return route.fulfill({headers,contentType:'application/json',body});
  });
  await page.goto(origin+'#settings');
@@ -283,6 +285,12 @@ test('Chromium: a Drive restore must be reviewed before it can create a company'
  await page.getByRole('button',{name:'Google Drive backups',exact:true}).click();
  await dialog.getByRole('button',{name:'Connect Google Drive',exact:true}).click();
  async function unlock(){
+   await dialog.getByRole('button',{name:'Older backups'}).click();
+   await dialog.getByText('423 B',{exact:true}).waitFor();
+   await dialog.getByRole('button',{name:'Newer backups'}).click();
+   await dialog.getByText('Recent copy',{exact:true}).waitFor();
+   await dialog.getByRole('button',{name:'Older backups'}).click();
+   await dialog.getByText('Synthetic encrypted backup',{exact:true}).waitFor();
    await dialog.getByRole('button',{name:'Restore',exact:true}).click();
    await dialog.getByLabel('Backup passphrase').fill(pass);
    await dialog.getByRole('button',{name:'Review encrypted backup',exact:true}).click();
