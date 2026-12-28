@@ -2,7 +2,8 @@ import {valid as validateWorkspace} from './local.mjs';
 import {paperReceipt} from './paper-receipt.mjs';
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 import {METHODS,SPLIT_METHODS,salePayments,PERMISSIONS,accountKeys,money,today,id,initializeMoneyCore,moneyEngine,requireThat,blank,priced,outstanding,billStatus,stockState,balances,dateOffset,validateBackup,validDate,toCount,toCents,cashMovement} from './core.mjs';
-import {localRequest,pickCompany,newCompany,importCompany} from './local.mjs';
+import {localRequest,pickCompany,newCompany,importCompany,probeNativeStorage} from './local.mjs';
+import {nativeDesktop,verifyNativeReadiness} from './native-readiness.mjs';
 import {counterView} from './counter-ui.mjs';
 import {matchCode,validProductPhoto,productThumbnail} from './counter.mjs';
 import {amountDue,aging,report} from './erp.mjs';
@@ -1856,6 +1857,18 @@ async function prepareOffline(){
     label.dataset.ready=String(ready);
   }
   const unavailable=()=>status('Offline access unavailable. Reconnect and reopen ShopX.');
+  if(nativeDesktop(location)){
+    status('Checking installed offline readiness…');
+    try {
+      if(storageError||!access)throw new Error('Local workspace unavailable.');
+      await verifyNativeReadiness({location,secure:window.isSecureContext,fetchAsset:fetch,probeStorage:probeNativeStorage});
+      if(storageError||!access)throw new Error('Local workspace unavailable.');
+      status('Ready offline',true);
+    } catch {
+      status('Installed offline readiness unavailable. Reopen ShopX and check storage.');
+    }
+    return;
+  }
   try {
     const workers=navigator.serviceWorker;
     if(!workers||!window.isSecureContext)return unavailable();

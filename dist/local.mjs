@@ -54,6 +54,18 @@ async function transaction(mode,fn) {
     throw error;
   }
 }
+// Verify a real committed read/write transaction in the same database as the
+// business records, without altering a company or leaving a probe record.
+export async function probeNativeStorage() {
+  const probeId='native-readiness:'+id();
+  await transaction('readwrite',async ({companies,writes})=>{
+    const company=await req(companies.get(active));
+    requireThat(company&&!company.sample,'Local company unavailable.');
+    await req(writes.add({id:probeId,probe:true}));
+    requireThat((await req(writes.get(probeId)))?.probe===true,'Local storage write could not be verified.');
+    await req(writes.delete(probeId));
+  });
+}
 export const valid = (s,recovery=true) => {
   if(recovery)s=prepareRecovery(s);else validateWorkspaceShape(s);
   validateErp(s);
