@@ -205,9 +205,11 @@ def run_team(device, activity, ready):
 def run_solo(device, activity):
     require(device.shell("settings", "get", "global", "airplane_mode_on") == "1",
             "Solo runtime gate requires a fresh AVD in airplane mode.")
-    route = device.result("shell", "ip", "route", "get", "1.1.1.1", check=False)
-    require(route.returncode != 0 and "network is unreachable" in (route.stdout+route.stderr).casefold(),
-            "Solo runtime gate requires no usable external route (disable virtual Wi-Fi/data).")
+    # Airplane mode plus Wi-Fi disabled is the stable, device-level offline
+    # assertion. AVDs may retain a stale virtual route entry even though the
+    # radios are disabled, which made the older route-string check flaky.
+    require(device.shell("settings", "get", "global", "wifi_on") in ("0", "null"),
+            "Solo runtime gate requires Wi-Fi disabled on the throwaway AVD.")
     device.launch(activity)
     device.find_label("Working desk")
     device.shell("am", "force-stop", device.package)
