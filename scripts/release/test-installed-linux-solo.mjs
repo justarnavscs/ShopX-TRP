@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {constants,readlinkSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {access,mkdir,mkdtemp,rm} from 'node:fs/promises';
+import {access,mkdir,mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {isAbsolute,join} from 'node:path';
 import {_electron} from 'playwright';
@@ -138,6 +138,73 @@ try {
   await second.page.getByText('SX-00001',{exact:true}).waitFor();
   assert.match(await second.page.locator('#content').innerText(),/SX-00001/);
   assert.deepEqual(second.external,[]);
+  const workspace=page=>page.evaluate(async()=> (await import('./local.mjs')).localRequest('./api/workspace'));
+  const original=await workspace(second.page);
+  assert.equal(original.workspace.products[0].stock,2);
+  assert.equal(original.workspace.invoices[0].total,2500);
+  const pass='isolated native synthetic recovery';
+  const backupPath=join(scratch,'recovery.json');
+  // Exercise the installed export UI; only the save-dialog destination is
+  // controlled by the harness. Never alter the app's profile or database.
+  await app.evaluate(({session},path)=>{
+    globalThis.shopxExportResult=new Promise(resolve=>{
+      session.defaultSession.once('will-download',(_event,item)=>{
+        item.setSavePath(path);
+        item.once('done',(_e,state)=>resolve(state));
+      });
+    });
+  },backupPath);
+  await second.page.getByRole('link',{name:'Settings',exact:true}).click();
+  await second.page.getByRole('button',{name:'Encrypted backup',exact:true}).click();
+  const exportDialog=second.page.getByRole('dialog');
+  await exportDialog.getByLabel('Backup passphrase').fill(pass);
+  await exportDialog.getByLabel('Confirm passphrase').fill(pass);
+  await exportDialog.getByRole('button',{name:'Download encrypted backup'}).click();
+  assert.equal(await app.evaluate(()=>Promise.race([globalThis.shopxExportResult,
+    new Promise(resolve=>setTimeout(()=>resolve('timeout'),15000))])),'completed');
+  const sealed=await readFile(backupPath,'utf8');
+  const envelope=JSON.parse(sealed);
+  assert.equal(envelope.format,'shopx-drive-backup-v1');
+  assert.ok(!sealed.includes('Native fixture soap'));
+  await app.close();app=undefined;
+
+  // A different HOME and XDG profile directories simulate a clean installation
+  // without reusing the source profile or overwriting any existing records.
+  const clean=join(scratch,'clean-profile');
+  for(const key of Object.keys(locations)){
+    env[key]=join(clean,key.toLowerCase());
+    await mkdir(env[key],{mode:0o700,recursive:true});
+  }
+  const third=await open();
+  const before=await workspace(third.page);
+  assert.equal(before.companies.length,1);
+  assert.equal(before.workspace.invoices.length,0);
+  await third.page.getByRole('link',{name:'Settings',exact:true}).click();
+  await third.page.locator('input[name=backup]').setInputFiles(backupPath);
+  await third.page.getByRole('button',{name:'Review backup'}).click();
+  const importDialog=third.page.getByRole('dialog');
+  await importDialog.getByLabel('Backup passphrase').fill('wrong synthetic recovery');
+  await importDialog.getByRole('button',{name:'Review encrypted backup'}).click();
+  await importDialog.getByText(/passphrase is incorrect/).waitFor();
+  assert.deepEqual(await workspace(third.page),before);
+  await importDialog.getByLabel('Backup passphrase').fill(pass);
+  await importDialog.getByRole('button',{name:'Review encrypted backup'}).click();
+  await importDialog.getByText(/1 product · 1 receipt/).waitFor();
+  await importDialog.getByRole('button',{name:'Import this backup'}).click();
+  await third.page.getByText('Backup restored as a separate company.').waitFor();
+  const restored=await workspace(third.page);
+  assert.deepEqual(restored.workspace,{...original.workspace,rev:0,members:[]});
+  assert.equal(restored.companies.length,2);
+  assert.notEqual(restored.company.id,before.company.id);
+  assert.deepEqual(third.external,[]);
+  await app.close();app=undefined;
+  const fourth=await open();
+  await fourth.page.locator('#company-picker').click();
+  await fourth.page.getByRole('dialog').getByRole('button',{name:original.workspace.store.name+' · restored',exact:true}).click();
+  await fourth.page.getByText('SX-00001',{exact:true}).waitFor();
+  assert.deepEqual((await workspace(fourth.page)).workspace,restored.workspace);
+  assert.deepEqual(fourth.external,[]);
+  console.log('Installed encrypted export and clean-profile restore: wrong passphrase rejected; exact records, journal, stock and receipt preserved after restart.');
   assert.deepEqual(pageErrors,[]);
   console.log('Synthetic installed offline checkout/restart assertions passed; readiness misses: '+readinessFailures.length);
   assert.deepEqual(readinessFailures,[],'Native offline readiness is required even if checkout and restart persist');

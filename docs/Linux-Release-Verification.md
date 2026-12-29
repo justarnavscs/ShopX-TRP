@@ -53,7 +53,7 @@ node scripts/release/test-installed-linux-solo.mjs deb /usr/bin/shopx-trp-solo s
 node scripts/release/test-installed-linux-solo.mjs appimage "$APPIMAGE_ABSOLUTE_PATH" shopx-app://desk "$VERSION"
 ```
 
-Pass means the actual launcher started, browser access to Node was absent, the
+The smoke test also exports an encrypted backup through the installed UI, restores into a separate new profile, rejects a wrong passphrase without changing the new company, then checks exact workspace records after a restart. The test supplies only the native save-dialog path. Pass means the actual launcher started, browser access to Node was absent, the
 app was on the expected local origin, checkout generated a ₹25.00 receipt while
 offline, and both the transaction and stock change persisted on restart. A
 metadata pass, a partial application launch, or a pass using an unpacked
