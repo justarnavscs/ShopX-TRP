@@ -181,8 +181,20 @@ try {
   const fourth=await open();
   await fourth.page.locator('#company-picker').click();
   await fourth.page.getByRole('dialog').getByRole('button',{name:original.workspace.store.name+' · restored',exact:true}).click();
+  // Both companies contain receipt SX-00001. Wait for the exact asynchronous
+  // company switch, not a receipt label that is already visible in the source.
+  await fourth.page.waitForFunction(async id=>
+    (await (await import('./local.mjs')).localRequest('./api/workspace')).company.id===id,restored.company.id);
   await fourth.page.getByText('SX-00001',{exact:true}).waitFor();
-  assert.deepEqual((await workspace(fourth.page)).workspace,restored.workspace);
+  const afterRestart=await workspace(fourth.page);
+  assert.equal(afterRestart.company.id,restored.company.id);
+  assert.deepEqual(afterRestart.workspace,restored.workspace);
+  await fourth.page.getByRole('dialog').waitFor({state:'hidden'});
+  await fourth.page.locator('#company-picker').click();
+  await fourth.page.getByRole('dialog').getByRole('button',{name:before.companies.find(c=>c.id===before.company.id).name,exact:true}).click();
+  await fourth.page.waitForFunction(async id=>
+    (await (await import('./local.mjs')).localRequest('./api/workspace')).company.id===id,before.company.id);
+  assert.deepEqual((await workspace(fourth.page)).workspace,original.workspace);
   assert.deepEqual(fourth.external,[]);
   console.log('Installed encrypted export and separate-company restore: wrong passphrase rejected; exact records, journal, stock and receipt preserved after restart.');
   assert.deepEqual(pageErrors,[]);
