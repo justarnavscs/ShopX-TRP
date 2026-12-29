@@ -304,8 +304,10 @@ def solo_checkout(device):
     # missing-product action that both previous attempts could not reach.
     device.tap(device.find_label("Toggle navigation", control=True))
     device.tap(solo_label(device, "Inventory", control=True))
-    device.find_label("Track quantities, reorder points and stock value.")
-    device.tap(solo_label(device, "Add product", control=True))
+    # Inventory heading and its primary action establish navigation; the
+    # explanatory paragraph may be split into separate accessibility nodes.
+    solo_label(device, "Inventory", contains=True, down=False)
+    device.tap(solo_label(device, "Add product", control=True, down=False))
     solo_field(device, "Product name", "Native-fixture-soap")
     solo_field(device, "SKU", "870010")
     solo_field(device, "Unit price (\u20b9)", "25")
