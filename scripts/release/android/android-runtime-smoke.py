@@ -219,6 +219,13 @@ def solo_find(device, finder, label, *, down=True):
             return device.wait(finder, label, seconds=4)
         except RuntimeError:
             scroll_solo(device, down)
+    # This harness targets only a fresh throwaway emulator with synthetic records.
+    with contextlib.suppress(Exception):
+        nodes = device.ui()
+        labels = [(n.get("class"), n.get("text", "")[:100], n.get("content-desc", "")[:100])
+                  for n in nodes if n.get("package") == device.package and centre(n)
+                  and (n.get("text") or n.get("content-desc"))]
+        print("Solo synthetic UI labels at failed step:", json.dumps(labels[:45], ensure_ascii=True))
     raise RuntimeError("Solo checkout did not expose expected control: " + label)
 
 
@@ -260,6 +267,8 @@ def solo_field(device, label, value, *, only_editor=False):
     device.shell("input", "keyevent", "KEYCODE_MOVE_END")
     device.shell("input", "keyevent", *(["KEYCODE_DEL"] * 20))
     device.shell("input", "text", value)
+    device.wait(lambda ns: next((n for n in ns if n.get("class") == "android.widget.EditText"
+                and n.get("text") == value), None), "typed synthetic field " + label, seconds=12)
     # Hide keyboard only if it is open; do not navigate away or dismiss the dialog.
     if "mInputShown=true" in device.shell("dumpsys", "input_method"):
         device.shell("input", "keyevent", "4")
@@ -279,6 +288,9 @@ def solo_checkout(device):
     device.tap(solo_label(device, "Scan items", control=True))
     solo_field(device, "Barcode or SKU", "870010", only_editor=True)
     device.tap(solo_label(device, "Add to bill", control=True))
+    if "mInputShown=true" in device.shell("dumpsys", "input_method"):
+        device.shell("input", "keyevent", "4")
+    solo_label(device, "No product matches 870010.", contains=True)
     device.tap(solo_label(device, "Add this product", control=True))
     solo_field(device, "Product name", "Native-fixture-soap")
     solo_field(device, "Unit price (\u20b9)", "25")
@@ -286,6 +298,8 @@ def solo_checkout(device):
     device.tap(solo_label(device, "Add product", control=True))
     solo_label(device, "Scan items")
     device.tap(solo_label(device, "Add to bill", control=True))
+    if "mInputShown=true" in device.shell("dumpsys", "input_method"):
+        device.shell("input", "keyevent", "4")
     device.tap(solo_label(device, "Done scanning", control=True))
     device.tap(solo_label(device, "Issue receipt", control=True))
     solo_label(device, "Receipt SX-00001", contains=True)
