@@ -193,7 +193,10 @@ try {
   await importDialog.getByRole('button',{name:'Import this backup'}).click();
   await third.page.getByText('Backup restored as a separate company.').waitFor();
   const restored=await workspace(third.page);
-  assert.deepEqual(restored.workspace,{...original.workspace,rev:0,members:[]});
+  // Backup JSON canonically represents signed zero as zero. Compare every
+  // serialized field (including journal/stock values), with the documented
+  // destination revision and member reset only.
+  assert.deepEqual(restored.workspace,JSON.parse(JSON.stringify({...original.workspace,rev:0,members:[]})));
   assert.equal(restored.companies.length,2);
   assert.notEqual(restored.company.id,before.company.id);
   assert.deepEqual(third.external,[]);
