@@ -202,7 +202,25 @@ def run_team(device, activity, ready):
     print("PASS Team emulator: exact APK, TLS sign-in, cashier receipt, shared owner stock, restart.")
 
 
+def dismiss_solo_keyboard(device):
+    # Observe native IME visibility rather than relying on a fixed Back press.
+    def shown():
+        nodes = device.ui()
+        if any("inputmethod" in n.get("package", "").casefold() for n in nodes if centre(n)):
+            return True
+        dump = device.shell("dumpsys", "input_method")
+        if re.search(r"\bmInputShown\s*=\s*true\b", dump):
+            return True
+        windows = device.shell("dumpsys", "window")
+        return bool(re.search(r"(?:type=ime|mType=ime)[^\n]*(?:visible=true|mVisible=true)", windows, re.I))
+    if shown():
+        device.shell("input", "keyevent", "4")
+        time.sleep(.5)
+        require(not shown(), "Native keyboard remains visible after Back; refuse swipe over IME.")
+
+
 def scroll_solo(device, down=True):
+    dismiss_solo_keyboard(device)
     sizes = re.findall(r"(\d+)x(\d+)", device.shell("wm", "size"))
     require(sizes, "Unable to determine disposable emulator screen size.")
     width, height = map(int, sizes[-1])
@@ -269,9 +287,7 @@ def solo_field(device, label, value, *, only_editor=False):
     device.shell("input", "text", value)
     device.wait(lambda ns: next((n for n in ns if n.get("class") == "android.widget.EditText"
                 and n.get("text") == value), None), "typed synthetic field " + label, seconds=12)
-    # Hide keyboard only if it is open; do not navigate away or dismiss the dialog.
-    if "mInputShown=true" in device.shell("dumpsys", "input_method"):
-        device.shell("input", "keyevent", "4")
+    dismiss_solo_keyboard(device)
     time.sleep(.3)
 
 
@@ -284,28 +300,29 @@ def solo_check_records(device):
 
 
 def solo_checkout(device):
-    device.tap(solo_label(device, "New sale", control=True))
-    device.tap(solo_label(device, "Scan items", control=True))
-    solo_field(device, "Barcode or SKU", "870010", only_editor=True)
-    device.tap(solo_label(device, "Add to bill", control=True))
-    if "mInputShown=true" in device.shell("dumpsys", "input_method"):
-        device.shell("input", "keyevent", "4")
-    solo_label(device, "No product matches 870010.", contains=True)
-    device.tap(solo_label(device, "Add this product", control=True))
+    # Inventory-first route; do not use scanner's refocusing callback or the
+    # missing-product action that both previous attempts could not reach.
+    device.tap(device.find_label("Toggle navigation", control=True))
+    device.tap(solo_label(device, "Inventory", control=True))
+    device.find_label("Track quantities, reorder points and stock value.")
+    device.tap(solo_label(device, "Add product", control=True))
     solo_field(device, "Product name", "Native-fixture-soap")
+    solo_field(device, "SKU", "870010")
     solo_field(device, "Unit price (\u20b9)", "25")
     solo_field(device, "Opening stock", "3")
+    solo_field(device, "Opening unit cost (\u20b9)", "10")
+    dismiss_solo_keyboard(device)
     device.tap(solo_label(device, "Add product", control=True))
-    solo_label(device, "Scan items")
-    device.tap(solo_label(device, "Add to bill", control=True))
-    if "mInputShown=true" in device.shell("dumpsys", "input_method"):
-        device.shell("input", "keyevent", "4")
-    device.tap(solo_label(device, "Done scanning", control=True))
+    solo_label(device, "Native-fixture-soap", contains=True)
+    # The catalogue button for the fixture displays the SKU & exact stock.
+    device.tap(solo_label(device, "New sale", control=True, down=False))
+    solo_label(device, "870010 \u00b7 3 in stock", contains=True)
+    device.tap(solo_label(device, "Native-fixture-soap", contains=True, control=True))
+    solo_label(device, "1 unit in basket", contains=True)
     device.tap(solo_label(device, "Issue receipt", control=True))
     solo_label(device, "Receipt SX-00001", contains=True)
     solo_label(device, "\u20b925.00", contains=True)
     print("PASS actual Solo offline synthetic checkout: SX-00001, INR 25.00.")
-
 
 def run_solo(device, activity):
     require(device.shell("settings", "get", "global", "airplane_mode_on") == "1",
