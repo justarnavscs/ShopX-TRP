@@ -1,0 +1,2 @@
+# Offline asset manifest hashes the exact committed bytes.
+/dist/** -text

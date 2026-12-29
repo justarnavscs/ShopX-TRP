@@ -1,11 +1,13 @@
+import {valid as validateWorkspace} from './local.mjs';
 import {paperReceipt} from './paper-receipt.mjs';
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 import {METHODS,SPLIT_METHODS,salePayments,PERMISSIONS,accountKeys,money,today,id,initializeMoneyCore,moneyEngine,requireThat,blank,priced,outstanding,billStatus,stockState,balances,dateOffset,validateBackup,validDate,toCount,toCents,cashMovement} from './core.mjs';
-import {localRequest,pickCompany,newCompany,importCompany} from './local.mjs';
+import {localRequest,pickCompany,newCompany,importCompany,probeNativeStorage} from './local.mjs';
+import {nativeDesktop,verifyNativeReadiness} from './native-readiness.mjs';
 import {counterView} from './counter-ui.mjs';
 import {matchCode,validProductPhoto,productThumbnail} from './counter.mjs';
 import {amountDue,aging,report} from './erp.mjs';
-import {drive,loadIdentity,connectDrive,disconnectDrive,driveConnected,driveClientIdKey,validClientId,sealBackup,unsealBackup} from './drive.mjs';
+import {folderVersions,drive,loadIdentity,connectDrive,disconnectDrive,driveConnected,driveClientIdKey,validClientId,verifiedBackup,unsealBackup} from './drive.mjs';
 import {ledgerIndex,ledgerName,centreName} from './books.mjs';
 import {customerKhata,khataDraft,khataMoney,khataStatus} from './khata.mjs';
 import {booksUi} from './books-ui.mjs';
@@ -233,6 +235,14 @@ $('quick-find-icon').innerHTML=icon('search');
 $('quick-find').addEventListener('click',openQuickFind);
 $('menu').addEventListener('click',()=>showNav(!$('sidebar').classList.contains('open')));
 $('scrim').addEventListener('click',()=>{showNav(false);$('menu').focus();});
+const recentScreens=[];
+function rememberScreen(page) {
+  if (!access || !allowed(page) || !links.some(([,items])=>items.some(([path])=>path===page))) return;
+  const existing=recentScreens.indexOf(page);
+  if(existing>=0)recentScreens.splice(existing,1);
+  recentScreens.unshift(page);
+  recentScreens.splice(5);
+}
 function paintNavigation(page) {
   $('navigation').innerHTML = links.map(([group,items])=>{
     const visible=items.filter(([route])=>allowed(route));
@@ -543,11 +553,104 @@ function whatsapp() {
       '<div id="whatsapp-result" class="layout-gap" aria-live="polite"></div>')+
     panel(panelHead('How sharing works')+notice('ShopX prepares text for your review. Opening a draft hands the reply to WhatsApp, where you choose a recipient and confirm sending. Automated replies require a separate WhatsApp Business connection.'));
 }
+
+const folderInterval=15*60*1000;
+let folderSession=null,folderStatus='';
+function folderPanel(){
+  if(!access?.owner||role||company.sample||typeof window.showDirectoryPicker!=='function')return '';
+  return panel(panelHead('Automatic folder backups')+
+    notice('Save an encrypted copy now and every 15 minutes when records change. Keep this tab open. Browser sleep can delay checks; overdue checks run when the tab resumes. Each version uses a new file. Monitor free space and keep a separate off-device copy.')+
+    '<p id="folder-status" role="status">'+esc(folderStatus||'Off for this session.')+'</p>'+
+    (folderSession?actions([button('Check now','folder-check'),button('Stop backups','folder-stop')]):
+     button('Set up folder backups','folder-open')));
+}
+function stopFolder(message=''){
+  if(folderSession){
+    clearInterval(folderSession.timer);
+    folderSession.writer.stop();
+    folderSession=null;
+  }
+  folderStatus=message;
+}
+window.addEventListener('pagehide',()=>stopFolder());
+function resumeFolder(){
+  const session=folderSession;
+  if(!session||document.visibilityState!=='visible')return;
+  const elapsed=Date.now()-session.lastCheck;
+  if(elapsed<0||elapsed>=folderInterval)void folderTick(session);
+}
+window.addEventListener('focus',resumeFolder);
+window.addEventListener('online',resumeFolder);
+document.addEventListener('visibilitychange',resumeFolder);
+window.addEventListener('pageshow',event=>{
+  if(event.persisted&&$('folder-status'))render();
+});
+function folderAllowed(){
+  permitted('settings');
+  requireThat(access?.owner&&!role&&!company.sample&&!storageError&&!working&&!pendingWrite,
+    'Finish pending changes and open a live company as owner.');
+}
+async function folderTick(session){
+  if(!session||session!==folderSession||working||pendingWrite||session.checking)return;
+  session.checking=true;
+  session.lastCheck=Date.now();
+  try{
+    const result=await session.writer.save(async()=>{
+      folderAllowed();
+      const response=await folderSnapshot();
+      folderAllowed();
+      requireThat(session.company===company.id,'Company changed.');
+      return response;
+    });
+    if(session!==folderSession||!result)return;
+    folderStatus='Verified '+result.name+' · revision '+result.rev+'.';
+    const status=$('folder-status');
+    if(status)status.textContent=folderStatus;
+  }catch{
+    if(session!==folderSession)return;
+    const last=folderStatus.startsWith('Verified ')?' Last success: '+folderStatus:'';
+    stopFolder('Backups stopped. The latest copy is unverified. Keep earlier files, check access and disk space, then set up again.'+last);
+    toast(folderStatus);
+    const status=$('folder-status');
+    if(status)render();
+  }finally{session.checking=false;}
+}
+function folderDialog(){
+  folderAllowed();
+  openDialog('Automatic folder backups',
+    notice('Choose a private folder. ShopX keeps your passphrase in memory until you stop, reload, switch companies or close this page. Keep it separately to restore. Files are never automatically deleted.')+
+    form('folder-start',panelGrid([
+      field('Backup passphrase',input('pass',{type:'password',required:true,max:256,extra:'minlength="12" autocomplete="new-password"'})),
+      field('Confirm passphrase',input('confirm',{type:'password',required:true,max:256,extra:'minlength="12" autocomplete="new-password"'}))
+    ]),'Choose folder and start'));
+}
+async function beginFolder(data,element){
+  folderAllowed();
+  requireThat(data.pass===data.confirm&&data.pass.length>=12&&data.pass.length<=256,'Use matching passphrases of 12 to 256 characters.');
+  const selected=company.id;
+  const directory=await window.showDirectoryPicker({mode:'readwrite'});
+  if(!element.isConnected||!dialog.open||selected!==company.id)return;
+  folderAllowed();
+  stopFolder();
+  const session={company:selected,writer:folderVersions(directory,data.pass,validateWorkspace),lastCheck:0,checking:false};
+  folderSession=session;
+  folderStatus='Checking first backup…';
+  closeDialog();
+  render();
+  session.timer=setInterval(()=>void folderTick(session),folderInterval);
+  await folderTick(session);
+}
+async function folderSnapshot(){
+  const {workspace,company:source}=await localRequest('./api/workspace');
+  requireThat(source.id===company.id,'Company changed.');
+  return {workspace,scope:source.id};
+}
 function settings() {
   const roleRows=state.roles.map(r=>cell(esc(r.name))+cell(esc(r.permissions.join(', ')))+
     cell(actions([button('Edit','edit-role',{id:r.id,kind:'flat'}),button('Preview','preview-role',{id:r.id,kind:'flat'})])));
   const legacy=legacyBackup();
   return title('Settings','Manage companies, backups and module roles.',button('Companies','companies',{kind:'primary'}))+
+    folderPanel()+
     panel(panelHead('Store profile','Receipt headers are saved with each issued receipt.')+
       form('store',panelGrid([field('Store name',input('name',{value:state.store.name,required:true})),
         field('Tax registration ID',input('taxId',{value:state.store.taxId,max:40})),field('Address',input('address',{value:state.store.address,max:300})),
@@ -611,6 +714,7 @@ const pages={overview,pos,inventory,orders,accounting,bank,purchases:purchasesPa
 function render() {
   const page=route();
   paintNavigation(page);
+  rememberScreen(page);
   const roleBar=matchingRole()?'<div class="notice layout-gap">'+esc(matchingRole().name)+' role preview '+button('Exit preview','exit-role',{kind:'flat'})+'</div>':'';
   const warning=storageError?'<div class="notice error layout-gap" role="alert">'+esc(storageError)+'</div>':'';
   const needsAccess=!access&&!['privacy','about'].includes(page);
@@ -639,7 +743,13 @@ function quickLinks(term='') {
   const screens=[...links.flatMap(([,items])=>items),['privacy','Privacy policy','check'],['about','About ShopX','settings']]
     .filter(([path,name])=>allowed(path)&&matches(name))
     .map(([path,name,symbol])=>'<a class="button flat" href="#'+path+'">'+icon(symbol)+esc(name)+'</a>');
-  if(!needle)return screens.join('')||empty('No matching screens.');
+  if(!needle){
+    const recent=recentScreens.filter(path=>allowed(path))
+      .map(path=>links.flatMap(([,items])=>items).find(([key])=>key===path))
+      .filter(Boolean).map(([path,name,symbol])=>'<a class="button flat" href="#'+path+'">'+icon(symbol)+esc(name)+'</a>');
+    return (recent.length?'<p class="command-heading">Recently opened</p>'+recent.join('')+'<p class="command-heading">All screens</p>':'')+
+      (screens.join('')||empty('No matching screens.'));
+  }
   const records=[
     ...((allowed('ledger')?ledgerIndex(state):[]).filter(a=>matches(a.name)).map(a=>['ledger-open',a.id,'Ledger · '+a.name])),
     ...((allowed('vouchers')?state.vouchers:[]).filter(a=>matches(a.id)||matches(a.note)).map(a=>['view-voucher',a.id,'Voucher · '+a.id+' · '+a.note])),
@@ -651,7 +761,9 @@ function quickLinks(term='') {
 }
 function openQuickFind() {
   openDialog('Find in ShopX','<label class="field dialog-search"><span>Screen or record</span>'+
-    '<input type="search" id="command-search" placeholder="Search ledgers, vouchers, receipts…"></label><nav id="command-results" class="command-list" aria-label="Search results">'+quickLinks()+'</nav>');
+    '<input type="search" id="command-search" placeholder="Search ledgers, vouchers, receipts…" aria-describedby="command-help"></label>'+
+    '<p id="command-help" class="command-help">Use the arrow keys to move through results, Enter to open, or Esc to close.</p>'+
+    '<nav id="command-results" class="command-list" aria-label="Search results">'+quickLinks()+'</nav>');
   $('command-search').focus();
 }
 dialog.addEventListener('click',e=>{
@@ -838,6 +950,7 @@ function shareDraft(reply) {
   return '<div class="notice"><p>'+esc(reply)+'</p></div><div class="layout-gap"><a class="button" rel="noopener noreferrer" target="_blank" href="https://wa.me/?text='+encodeURIComponent(reply)+'">Open WhatsApp draft</a></div>';
 }
 const formHandlers = {
+  'folder-start':beginFolder,
   ...expert.forms,
   async product({photoFile,removePhoto,...data},element) {
     if(photoFile?.size) data.photo=await productThumbnail(photoFile);
@@ -966,7 +1079,7 @@ const formHandlers = {
     permitted('settings');
     requireThat(data.pass===data.confirm,'Check that the passphrases match.');
     requireThat(!storageError&&!working&&!pendingWrite,'Finish or retry the current change before backing up.');
-    const sealed=await sealBackup(state,data.pass);
+    const sealed=await verifiedBackup(state,data.pass,validateWorkspace);
     if(androidFileBackup){
       const saved=await androidBackup('save',sealed);
       return saved?'Encrypted file written to your selected location. Keep your passphrase separately.':'';
@@ -987,20 +1100,19 @@ const formHandlers = {
     requireThat(driveConnected(),'Connect Google Drive again.');
     requireThat(!storageError&&!working&&!pendingWrite,'Finish or retry the current change before backing up.');
     const snapshot=structuredClone(state);
-    const sealed=await sealBackup(snapshot,data.pass);
-    await drive.save(sealed);
+    await verifiedBackup(snapshot,data.pass,validateWorkspace,drive);
     await driveBackups();
-    toast('Encrypted backup saved to Google Drive.');
+    toast('Drive backup verified by downloading and decrypting it.');
   },
   async 'drive-restore'(data,element) {
     permitted('settings');
     const source=selectedDriveBackup;
     requireThat(driveConnected()&&source,'Select a backup from the Drive list.');
-    const raw=await drive.download(source);
+    const raw=await drive.downloadVersion(source);
     const snapshot=await unsealBackup(raw,data.pass);
     if(!dialog.open||!element.isConnected||selectedDriveBackup!==source)return;
     permitted('settings');
-    selectedDriveBackup='';
+    selectedDriveBackup=null;
     reviewBackup(snapshot);
   },
   async restore(data) {
@@ -1131,7 +1243,21 @@ document.addEventListener('keydown',e=>{
     e.preventDefault();
     openQuickFind();
   }
-  if (e.key==='Enter'&&e.target.id==='command-search') {
+  if (dialog.open && !e.isComposing && ['ArrowDown','ArrowUp','Home','End'].includes(e.key) &&
+    (e.target.id==='command-search'||e.target.closest('#command-results'))) {
+    const results=[...$('command-results').querySelectorAll('a[href],button:not(:disabled)')];
+    if (results.length && (e.target.id!=='command-search'||['ArrowDown','ArrowUp'].includes(e.key))) {
+      e.preventDefault();
+      const index=results.indexOf(document.activeElement);
+      if(e.key==='ArrowDown')results[index<0?0:Math.min(index+1,results.length-1)].focus();
+      else if(e.key==='ArrowUp') {
+        if(index<=0)$('command-search').focus();
+        else results[index-1].focus();
+      } else results[e.key==='Home'?0:results.length-1].focus();
+      return;
+    }
+  }
+  if (!e.isComposing&&e.key==='Enter'&&e.target.id==='command-search') {
     e.preventDefault();
     $('command-results').querySelector('a,button')?.click();
   }
@@ -1157,6 +1283,9 @@ document.addEventListener('keydown',e=>{
   }
 });
 const uiActions = {
+  'folder-open':folderDialog,
+  'folder-check':()=>folderTick(folderSession),
+  'folder-stop'(){stopFolder();render();},
   'counter-scan'(code){
     permitted('pos');requireThat(!orderToBill,'The contents of a quoted order are fixed.');
     pendingCounterCode='';counterScanner.open(code);
@@ -1190,6 +1319,8 @@ const uiActions = {
   },
   'drive-disconnect'() {disconnectDrive();return driveDialog();},
   'drive-select':restoreDriveDialog,
+  'drive-older':()=>showDrivePage(1),
+  'drive-newer':()=>showDrivePage(-1),
   async 'company-switch'(id) { requireThat(!role&&!working,'Exit the role preview before changing companies.'); await pickCompany(id); await activateCompany(); },
   'khata-review':khataReview,
   'khata-copy':khataCopy,
@@ -1374,7 +1505,7 @@ const uiActions = {
   'edit-role':r=>roleDialog(state.roles.find(row=>row.id===r)),
   'preview-role'(r) {
     permitted('settings');
-    role=r; clearCart(); closeDialog();
+    stopFolder();role=r; clearCart(); closeDialog();
     const first=links.flatMap(([,items])=>items).find(([path])=>allowed(path));
     location.hash=first?.[0]||'about'; render();
   },
@@ -1412,7 +1543,9 @@ function companyDialog() {
     '<div class="layout-gap">'+panelHead('Start a separate company')+form('company-create',field('Company name',input('name',{required:true})),'Create company')+'</div>');
 }
 async function activateCompany() {
+  stopFolder();
   pendingWrite=null; role=''; clearCart(); closeDialog(); expert.reset(); reportPeriod={from:'',through:''};
+  recentScreens.length=0;
   if (route()!=='overview') location.hash='overview';
   await refresh();
 }
@@ -1638,7 +1771,7 @@ function featureGuide() {
 }
 
 let currentDriveClient='';
-let selectedDriveBackup='';
+let selectedDriveBackup=null;
 try {const saved=localStorage.getItem(driveClientIdKey)||'';if(validClientId(saved))currentDriveClient=saved;} catch {}
 function driveSetup() {
   return panelHead('Drive connection')+
@@ -1667,8 +1800,46 @@ async function driveDialog() {
     }
   }
 }
+let driveHistory;
+function historyTable({files,next},index){
+  const rows=files.map(file=>{
+    const created=Date.parse(file.createdTime);
+    const size=Number(file.size);
+    return cell(esc(file.name))+
+      cell(Number.isFinite(created)?esc(new Date(created).toLocaleString()):'—')+
+      cell(file.size!=null&&Number.isSafeInteger(size)&&size>=0?esc(size.toLocaleString())+' B':'—')+
+      cell(button('Restore','drive-select',{id:file.id,kind:'flat'}));
+  });
+  return table(['Backup','Created','Size','Action'],rows,next||index?'No copies on this page.':'No ShopX backups in this connection.')+
+    '<div class="actions">'+(index?button('Newer backups','drive-newer',{kind:'flat'}):'')+
+    '<span role="status">Page '+(index+1)+'</span>'+(next?button('Older backups','drive-older',{kind:'flat'}):'')+'</div>';
+}
+async function showDrivePage(direction){
+  permitted('settings');
+  const history=driveHistory, panel=$('drive-history');
+  if(!panel||!history||history.loading)return;
+  const index=history.index+direction;
+  if(index<0||!history.tokens[index]&&index!==0)return;
+  history.loading=true;
+  panel.setAttribute('aria-busy','true');
+  try {
+    const page=await drive.listPage(history.tokens[index]);
+    if(!panel.isConnected||history!==driveHistory||!dialog.open)return;
+    if(page.next&&history.tokens.slice(0,index+1).includes(page.next))
+      throw new Error('Drive repeated a page. Reopen the list to refresh it.');
+    history.tokens.splice(index+1,Infinity,page.next);
+    history.index=index;
+    history.files=page.files;
+    panel.innerHTML=historyTable(page,index);
+    panel.focus();
+  } finally {
+    panel.removeAttribute('aria-busy');
+    history.loading=false;
+  }
+}
 async function driveBackups() {
-  const backups=await drive.list();
+  const page=await drive.listPage();
+  driveHistory={index:0,tokens:['',page.next],loading:false,files:page.files};
   openDialog('Google Drive backups','<div class="stack">'+
     panelHead('Encrypted backups',state.store.name,button('Disconnect','drive-disconnect',{kind:'flat'}))+
     form('drive-save',panelGrid([
@@ -1676,11 +1847,13 @@ async function driveBackups() {
       field('Confirm passphrase',input('confirm',{type:'password',required:true,max:256,extra:'minlength="12" autocomplete="new-password"'}))
     ]),'Encrypt and upload')+
     panelHead('Restore from Google Drive','Unlock and review the copy before importing it as a separate company.')+
-    table(['Backup','Action'],backups.map(b=>cell(esc(b.name))+cell(button('Restore','drive-select',{id:b.id,kind:'flat'}))),'No ShopX backups in this connection.')+
+    '<div id="drive-history" tabindex="-1">'+historyTable(page,0)+'</div>'+
     '</div>');
 }
 function restoreDriveDialog(id) {
-  selectedDriveBackup=id;
+  const file=driveHistory?.files.find(file=>file.id===id);
+  requireThat(file,'Reopen Drive history and select a backup version.');
+  selectedDriveBackup=file;
   openDialog('Restore an encrypted backup',form('drive-restore',
     field('Backup passphrase',input('pass',{type:'password',required:true,max:256,extra:'autocomplete="current-password"'})),'Review encrypted backup'));
 }
@@ -1696,6 +1869,18 @@ async function prepareOffline(){
     label.dataset.ready=String(ready);
   }
   const unavailable=()=>status('Offline access unavailable. Reconnect and reopen ShopX.');
+  if(nativeDesktop(location)){
+    status('Checking installed offline readiness…');
+    try {
+      if(storageError||!access)throw new Error('Local workspace unavailable.');
+      await verifyNativeReadiness({location,secure:window.isSecureContext,fetchAsset:fetch,probeStorage:probeNativeStorage});
+      if(storageError||!access)throw new Error('Local workspace unavailable.');
+      status('Ready offline',true);
+    } catch {
+      status('Installed offline readiness unavailable. Reopen ShopX and check storage.');
+    }
+    return;
+  }
   try {
     const workers=navigator.serviceWorker;
     if(!workers||!window.isSecureContext)return unavailable();
