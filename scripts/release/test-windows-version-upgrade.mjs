@@ -228,7 +228,13 @@ try {
   // Backup JSON canonically represents signed zero as zero. Compare every
   // serialized field (including journal/stock values), with the documented
   // destination revision and member reset only.
-  assert.deepEqual(restored.workspace,JSON.parse(JSON.stringify({...original.workspace,rev:0,members:[]})));
+  // Historical moves lacked productId; restore resolves their unique SKU to the stable product identity.
+  const normalized=original.workspace.stockLog.map(move=>{
+    if(move.productId)return move;
+    assert.equal(move.sku,original.workspace.products[0].sku);
+    return {...move,productId:original.workspace.products[0].id};
+  });
+  assert.deepEqual(restored.workspace,JSON.parse(JSON.stringify({...original.workspace,stockLog:normalized,rev:0,members:[]})));
   assert.equal(restored.companies.length,2);
   assert.notEqual(restored.company.id,before.company.id);
   assert.deepEqual(reopened.external,[]);
