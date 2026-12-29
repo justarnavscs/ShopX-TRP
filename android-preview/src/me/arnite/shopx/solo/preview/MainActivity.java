@@ -88,6 +88,7 @@ public final class MainActivity extends Activity {
         int pad = Math.round(10 * getResources().getDisplayMetrics().density);
         note.setPadding(pad,pad,pad,pad);
         layout.addView(note);
+        if (!getPackageName().endsWith(".preview")) note.setVisibility(View.GONE);
         try {
             String[] entries = getAssets().list("web");
             if(entries==null)throw new IOException("No local files");
@@ -128,7 +129,7 @@ public final class MainActivity extends Activity {
                 }
                 @Override public void onReceivedSslError(WebView v,android.webkit.SslErrorHandler h,android.net.http.SslError e) {h.cancel();}
                 @Override public void onReceivedError(WebView v,WebResourceRequest r,android.webkit.WebResourceError e) {
-                    if(r.isForMainFrame())note.setText("Private preview could not load. Check that Android System WebView is up to date.");
+                    if(r.isForMainFrame()){note.setVisibility(View.VISIBLE);note.setText("ShopX could not load. Check that Android System WebView is up to date.");}
                 }
             });
             ServiceWorkerController workers = ServiceWorkerController.getInstance();
@@ -143,7 +144,8 @@ public final class MainActivity extends Activity {
             // Ignore all incoming Intent data. This Activity opens the local app only.
             view.loadUrl(START);
         } catch (RuntimeException | IOException badRuntime) {
-            note.setText("Private preview could not start. Android System WebView is required.");
+            note.setVisibility(View.VISIBLE);
+            note.setText("ShopX could not start. Android System WebView is required.");
         }
         return layout;
     }
