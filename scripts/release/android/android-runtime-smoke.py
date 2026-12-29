@@ -202,6 +202,130 @@ def run_team(device, activity, ready):
     print("PASS Team emulator: exact APK, TLS sign-in, cashier receipt, shared owner stock, restart.")
 
 
+def dismiss_solo_keyboard(device):
+    # Observe native IME visibility rather than relying on a fixed Back press.
+    def shown():
+        nodes = device.ui()
+        if any("inputmethod" in n.get("package", "").casefold() for n in nodes if centre(n)):
+            return True
+        dump = device.shell("dumpsys", "input_method")
+        if re.search(r"\bmInputShown\s*=\s*true\b", dump):
+            return True
+        windows = device.shell("dumpsys", "window")
+        return bool(re.search(r"(?:type=ime|mType=ime)[^\n]*(?:visible=true|mVisible=true)", windows, re.I))
+    if shown():
+        device.shell("input", "keyevent", "4")
+        time.sleep(.5)
+        require(not shown(), "Native keyboard remains visible after Back; refuse swipe over IME.")
+
+
+def scroll_solo(device, down=True):
+    dismiss_solo_keyboard(device)
+    sizes = re.findall(r"(\d+)x(\d+)", device.shell("wm", "size"))
+    require(sizes, "Unable to determine disposable emulator screen size.")
+    width, height = map(int, sizes[-1])
+    start, end = (72, 30) if down else (30, 72)
+    device.shell("input", "swipe", str(width // 2), str(height * start // 100),
+                 str(width // 2), str(height * end // 100), "350")
+    time.sleep(.3)
+
+
+def solo_find(device, finder, label, *, down=True):
+    # Inspect the actual accessibility tree, with bounded swipes for below-fold controls.
+    for _ in range(9):
+        try:
+            return device.wait(finder, label, seconds=4)
+        except RuntimeError:
+            scroll_solo(device, down)
+    # This harness targets only a fresh throwaway emulator with synthetic records.
+    with contextlib.suppress(Exception):
+        nodes = device.ui()
+        labels = [(n.get("class"), n.get("text", "")[:100], n.get("content-desc", "")[:100])
+                  for n in nodes if n.get("package") == device.package and centre(n)
+                  and (n.get("text") or n.get("content-desc"))]
+        print("Solo synthetic UI labels at failed step:", json.dumps(labels[:45], ensure_ascii=True))
+    raise RuntimeError("Solo checkout did not expose expected control: " + label)
+
+
+def solo_label(device, label, *, contains=False, control=False, down=True):
+    def find(nodes):
+        for n in nodes:
+            if not centre(n):
+                continue
+            values = (n.get("text", ""), n.get("content-desc", ""))
+            if any(label in v if contains else label == v for v in values):
+                if not control or n.get("clickable") == "true" or n.get("class") == "android.widget.Button":
+                    return n
+        return None
+    return solo_find(device, find, label, down=down)
+
+
+def solo_field(device, label, value, *, only_editor=False):
+    def find(nodes):
+        visible = [n for n in nodes if centre(n)]
+        editors = [n for n in visible if n.get("class") == "android.widget.EditText"]
+        if only_editor and len(editors) == 1:
+            return editors[0]
+        for n in editors:
+            if label in (n.get("content-desc", ""), n.get("text", "")):
+                return n
+        for i, n in enumerate(visible):
+            if label in (n.get("text", ""), n.get("content-desc", "")):
+                # A web label may be exposed separately immediately before its edit field.
+                start = centre(n)
+                for following in visible[i+1:i+5]:
+                    if following.get("class") == "android.widget.EditText":
+                        end = centre(following)
+                        if abs(start[0] - end[0]) < 400 and 0 <= end[1] - start[1] < 350:
+                            return following
+        return None
+    field = solo_find(device, find, label)
+    require(SAFE_INPUT.fullmatch(value), "Invalid synthetic field value.")
+    device.tap(field)
+    device.shell("input", "keyevent", "KEYCODE_MOVE_END")
+    device.shell("input", "keyevent", *(["KEYCODE_DEL"] * 20))
+    device.shell("input", "text", value)
+    device.wait(lambda ns: next((n for n in ns if n.get("class") == "android.widget.EditText"
+                and n.get("text") == value), None), "typed synthetic field " + label, seconds=12)
+    dismiss_solo_keyboard(device)
+    time.sleep(.3)
+
+
+def solo_check_records(device):
+    solo_label(device, "SX-00001", contains=True)
+    solo_label(device, "\u20b925.00", contains=True)
+    solo_label(device, "New sale", control=True, down=False)
+    device.tap(solo_label(device, "New sale", control=True, down=False))
+    solo_label(device, "870010 \u00b7 2 in stock", contains=True)
+
+
+def solo_checkout(device):
+    # Inventory-first route; do not use scanner's refocusing callback or the
+    # missing-product action that both previous attempts could not reach.
+    device.tap(device.find_label("Toggle navigation", control=True))
+    device.tap(solo_label(device, "Inventory", control=True))
+    # Inventory heading and its primary action establish navigation; the
+    # explanatory paragraph may be split into separate accessibility nodes.
+    solo_label(device, "Inventory", contains=True, down=False)
+    device.tap(solo_label(device, "Add product", control=True, down=False))
+    solo_field(device, "Product name", "Native-fixture-soap")
+    solo_field(device, "SKU", "870010")
+    solo_field(device, "Unit price (\u20b9)", "25")
+    solo_field(device, "Opening stock", "3")
+    solo_field(device, "Opening unit cost (\u20b9)", "10")
+    dismiss_solo_keyboard(device)
+    device.tap(solo_label(device, "Add product", control=True))
+    solo_label(device, "Native-fixture-soap", contains=True)
+    # The catalogue button for the fixture displays the SKU & exact stock.
+    device.tap(solo_label(device, "New sale", control=True, down=False))
+    solo_label(device, "870010 \u00b7 3 in stock", contains=True)
+    device.tap(solo_label(device, "Native-fixture-soap", contains=True, control=True))
+    solo_label(device, "1 unit in basket", contains=True)
+    device.tap(solo_label(device, "Issue receipt", control=True))
+    solo_label(device, "Receipt SX-00001", contains=True)
+    solo_label(device, "\u20b925.00", contains=True)
+    print("PASS actual Solo offline synthetic checkout: SX-00001, INR 25.00.")
+
 def run_solo(device, activity):
     require(device.shell("settings", "get", "global", "airplane_mode_on") == "1",
             "Solo runtime gate requires a fresh AVD in airplane mode.")
@@ -210,10 +334,12 @@ def run_solo(device, activity):
             "Solo runtime gate requires no usable external route (disable virtual Wi-Fi/data).")
     device.launch(activity)
     device.find_label("Working desk")
+    solo_checkout(device)
     device.shell("am", "force-stop", device.package)
     device.launch(activity)
     device.find_label("Working desk")
-    print("PASS Solo emulator: exact APK opens and restarts with networking disabled.")
+    solo_check_records(device)
+    print("PASS Solo emulator: offline receipt SX-00001 and stock 3 to 2 persist after restart.")
 
 
 def main():
@@ -255,7 +381,9 @@ def main():
             device.find_label("Point of sale" if data else "Working desk")
             if data:
                 require(owner_state(data, url) == before, "Shared company changed during client upgrade.")
-            print("PASS same-package, same-QA-signer upgrade and visible workspace; no application data deletion.")
+            else:
+                solo_check_records(device)
+            print("PASS same-package, same-QA-signer upgrade and synthetic record persistence.")
     finally:
         device.close()
 
