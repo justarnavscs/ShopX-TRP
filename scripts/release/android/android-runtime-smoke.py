@@ -488,7 +488,13 @@ def solo_native_backup(device, activity):
     device.shell("input", "text", filename)
     device.tap(saf_find(device, "Save", control=True))
     device.find_label("Encrypted file written", contains=True)
-    raw = device.adb("exec-out", "cat", destination, timeout=10)
+    names = device.shell("ls", "-1", "/sdcard/Download").splitlines()
+    matches = [n for n in names if re.fullmatch(r"shopx-qa-saf-fixture(?:\.json){1,2}", n)]
+    require(len(matches) == 1, "Native backup did not expose one expected local fixture name; synthetic names: " + repr(names[:12]))
+    filename = matches[0]
+    destination = "/sdcard/Download/" + filename
+    raw = device.shell("cat", destination, timeout=10)
+    require(raw.startswith("{"), "Native selected file did not contain a JSON envelope; length " + str(len(raw)))
     envelope = json.loads(raw)
     require(envelope.get("format") == "shopx-trp-encrypted-v1" and
             all(isinstance(envelope.get(k), str) and envelope[k] for k in ("salt","iv","data")) and
@@ -522,7 +528,13 @@ def solo_native_backup(device, activity):
     device.shell("am", "force-stop", device.package)
     device.launch(activity)
     device.find_label("Working desk")
-    solo_check_records(device)
+    device.tap(solo_label(device, "Accounting", control=True, down=False))
+    solo_route(device, "Accounting")
+    solo_label(device, "SX-00001", contains=True)
+    solo_label(device, "₹25.00", contains=True)
+    device.tap(solo_label(device, "Point of sale", control=True, down=False))
+    solo_route(device, "Point of sale")
+    solo_label(device, "870010 · 2 in stock", contains=True)
     print("PASS native Android SAF separate-company restore, receipt and stock after restart.", flush=True)
     device.shell("rm", "-f", destination)
 
