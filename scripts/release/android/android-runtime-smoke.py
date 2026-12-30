@@ -485,15 +485,33 @@ def solo_native_backup(device, activity):
     require(fields[0].get("text") in (filename, filename.removesuffix(".json")),
             "Unexpected native default backup name")
     device.tap(saf_find(device, "Save", control=True))
-    device.find_label("Encrypted file written", contains=True)
-    names = device.shell("ls", "-1", "/sdcard/Download").splitlines()
-    matches = [n for n in names if n == filename]
-    require(len(matches) == 1, "Native backup did not expose one expected local fixture name; synthetic names: " + repr(names[:12]))
-    filename = matches[0]
-    destination = "/sdcard/Download/" + filename
-    raw = device.shell("cat", destination, timeout=10)
-    require(raw.startswith("{"), "Native selected file did not contain a JSON envelope; length " + str(len(raw)))
-    envelope = json.loads(raw)
+    # Wait for actual native picker closure and durable, readable bytes,
+    # not an ephemeral toast. The filename was absent before this action.
+    device.wait(lambda ns: True if not any(
+        n.get("package", "").endswith(".documentsui") for n in ns
+    ) and device.is_visible_app(ns) else None, "return from native Save picker", seconds=45)
+    deadline = time.monotonic() + 45
+    raw = None
+    previous = None
+    envelope = None
+    while time.monotonic() < deadline:
+        result = device.result("exec-out", "cat", destination, timeout=10, check=False)
+        candidate = result.stdout
+        if result.returncode == 0 and not result.stderr.strip() and candidate:
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict) and previous == candidate:
+                    raw, envelope = candidate, parsed
+                    break
+                previous = candidate
+            except (ValueError, TypeError):
+                previous = None
+        else:
+            previous = None
+        time.sleep(1)
+    require(raw is not None and envelope is not None,
+            "Fresh local Downloads file never contained stable valid JSON after native Save")
+    print("Native Downloads file stable; bytes:", len(raw.encode("utf-8")), flush=True)
     require(envelope.get("format") == "shopx-trp-encrypted-v1" and
             all(isinstance(envelope.get(k), str) and envelope[k] for k in ("salt","iv","data")) and
             "Native-fixture-soap" not in raw and "SX-00001" not in raw,
