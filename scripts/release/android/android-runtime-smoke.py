@@ -463,7 +463,7 @@ def solo_native_backup(device, activity):
     # Executed ONLY after exact installed synthetic checkout/restart and
     # on the preflighted disposable emulator. Never signs into Drive.
     phrase = "ShopX-fixture-restore-2026"
-    filename = "shopx-qa-saf-fixture.json"
+    filename = "shopx-encrypted-backup.json"
     destination = "/sdcard/Download/" + filename
     require(not device.shell("ls", "/sdcard/Download").splitlines().count(filename),
             "Unexpected existing synthetic fixture filename")
@@ -482,14 +482,12 @@ def solo_native_backup(device, activity):
     fields = [n for n in nodes if n.get("package","").endswith(".documentsui") and
               n.get("class") == "android.widget.EditText" and centre(n)]
     require(len(fields) == 1, "Expected native file name input")
-    device.tap(fields[0])
-    device.shell("input", "keyevent", "KEYCODE_MOVE_END")
-    device.shell("input", "keyevent", *(["KEYCODE_DEL"] * 100))
-    device.shell("input", "text", filename)
+    require(fields[0].get("text") in (filename, filename.removesuffix(".json")),
+            "Unexpected native default backup name")
     device.tap(saf_find(device, "Save", control=True))
     device.find_label("Encrypted file written", contains=True)
     names = device.shell("ls", "-1", "/sdcard/Download").splitlines()
-    matches = [n for n in names if re.fullmatch(r"shopx-qa-saf-fixture(?:\.json){1,2}", n)]
+    matches = [n for n in names if n == filename]
     require(len(matches) == 1, "Native backup did not expose one expected local fixture name; synthetic names: " + repr(names[:12]))
     filename = matches[0]
     destination = "/sdcard/Download/" + filename
