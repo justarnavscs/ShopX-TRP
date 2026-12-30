@@ -202,7 +202,211 @@ def run_team(device, activity, ready):
     print("PASS Team emulator: exact APK, TLS sign-in, cashier receipt, shared owner stock, restart.")
 
 
+def dismiss_solo_keyboard(device):
+    # Observe native IME visibility rather than relying on a fixed Back press.
+    def shown():
+        nodes = device.ui()
+        if any("inputmethod" in n.get("package", "").casefold() for n in nodes if centre(n)):
+            return True
+        dump = device.shell("dumpsys", "input_method")
+        if re.search(r"\bmInputShown\s*=\s*true\b", dump):
+            return True
+        windows = device.shell("dumpsys", "window")
+        return bool(re.search(r"(?:type=ime|mType=ime)[^\n]*(?:visible=true|mVisible=true)", windows, re.I))
+    if shown():
+        device.shell("input", "keyevent", "4")
+        time.sleep(.5)
+        require(not shown(), "Native keyboard remains visible after Back; refuse swipe over IME.")
+
+
+def scroll_solo(device, down=True):
+    dismiss_solo_keyboard(device)
+    sizes = re.findall(r"(\d+)x(\d+)", device.shell("wm", "size"))
+    require(sizes, "Unable to determine disposable emulator screen size.")
+    width, height = map(int, sizes[-1])
+    start, end = (72, 30) if down else (30, 72)
+    device.shell("input", "swipe", str(width // 2), str(height * start // 100),
+                 str(width // 2), str(height * end // 100), "350")
+    time.sleep(.3)
+
+
+def solo_find(device, finder, label, *, down=True):
+    # Inspect the actual accessibility tree, with bounded swipes for below-fold controls.
+    for _ in range(9):
+        try:
+            return device.wait(finder, label, seconds=4)
+        except RuntimeError:
+            scroll_solo(device, down)
+    # This harness targets only a fresh throwaway emulator with synthetic records.
+    with contextlib.suppress(Exception):
+        nodes = device.ui()
+        labels = [(n.get("class"), n.get("text", "")[:100], n.get("content-desc", "")[:100])
+                  for n in nodes if n.get("package") == device.package and centre(n)
+                  and (n.get("text") or n.get("content-desc"))]
+        print("Solo synthetic UI labels at failed step:", json.dumps(labels[:45], ensure_ascii=True))
+    raise RuntimeError("Solo checkout did not expose expected control: " + label)
+
+
+def solo_label(device, label, *, contains=False, control=False, down=True):
+    def find(nodes):
+        for n in nodes:
+            if not centre(n):
+                continue
+            values = (n.get("text", ""), n.get("content-desc", ""))
+            if any(label in v if contains else label == v for v in values):
+                if not control or n.get("clickable") == "true" or n.get("class") == "android.widget.Button":
+                    return n
+        return None
+    return solo_find(device, find, label, down=down)
+
+
+def focused_dialog_control(device, label, previous=None):
+    # Hardware Tab advances real WebView focus. A focused app node, and not
+    # the IME window or old focus, must be observed before any synthetic input.
+    def find(nodes):
+        if not any(n.get("class") == "android.app.Dialog" and n.get("text") == "Add product" for n in nodes):
+            return None
+        candidates = [n for n in nodes if n.get("package") == device.package and
+                      n.get("focused") == "true" and centre(n) and
+                      n.get("class") in ("android.widget.EditText", "android.widget.Button", "android.widget.TextView")]
+        if len(candidates) != 1:
+            return None
+        n = candidates[0]
+        signature = (n.get("class"), n.get("text"), n.get("content-desc"), n.get("bounds"))
+        return n if signature != previous else None
+    try:
+        return device.wait(find, "focused product control: " + label, seconds=12)
+    except RuntimeError:
+        with contextlib.suppress(Exception):
+            print("Synthetic focused-control diagnostic:", json.dumps([
+                [n.get("class"), n.get("text", "")[:60], n.get("content-desc", "")[:60], n.get("bounds")]
+                for n in device.ui() if n.get("package") == device.package and n.get("focused") == "true"
+            ][:8], ensure_ascii=True), flush=True)
+        raise
+
+
+def focus_signature(node):
+    return (node.get("class"), node.get("text"), node.get("content-desc"), node.get("bounds"))
+
+
+def fill_focused(device, label, expected, value, node):
+    require(node.get("class") == "android.widget.EditText", "Unexpected focused control for " + label)
+    # Existing values are verified before editing, including default numeric
+    # values. Empty text inputs may expose their accessible name instead.
+    require(node.get("text", "") in expected or node.get("text") == label,
+            "Unexpected initial value in focused " + label)
+    require(SAFE_INPUT.fullmatch(value), "Invalid synthetic field value.")
+    device.shell("input", "keyevent", "KEYCODE_MOVE_END")
+    device.shell("input", "keyevent", *(["KEYCODE_DEL"] * 20))
+    device.shell("input", "text", value)
+    result = focused_dialog_control(device, label)
+    require(result.get("class") == "android.widget.EditText" and result.get("text") == value,
+            "Focused synthetic input was not applied to " + label)
+    print("Verified focused synthetic field:", label, flush=True)
+    return result
+
+
+def advance_focus(device, previous, label, expected_class):
+    device.shell("input", "keyevent", "KEYCODE_TAB")
+    result = focused_dialog_control(device, label, previous=focus_signature(previous))
+    require(result.get("class") in expected_class, "Unexpected focus class at " + label)
+    # The ordered form fields are pinned to this exact candidate. Reject
+    # another explicit accessible label instead of typing into a wrong control.
+    desc = result.get("content-desc", "")
+    explicit = ("Product name", "SKU", "Barcode", "Category", "Product photo",
+                "Unit price (₹)", "Tax rate (%)", "Reorder at (units)", "Opening stock",
+                "Opening unit cost (₹)", "Add product")
+    if desc in explicit:
+        require(desc == label, "Unexpected accessible focus label at " + label)
+    return result
+
+
+def fill_product_with_tab(device):
+    # The initial accessible input is selected once; all subsequent input uses
+    # verified native focus and the form's exact tab order. Never press Back
+    # (which could close the modal/activity) or swipe across an IME.
+    editors = [n for n in device.ui() if n.get("class") == "android.widget.EditText"
+               and n.get("package") == device.package and centre(n)]
+    require(editors, "No visible product fields")
+    device.tap(editors[0])
+    node = focused_dialog_control(device, "Product name")
+    node = fill_focused(device, "Product name", ("",), "Native-fixture-soap", node)
+    edit = ("android.widget.EditText",)
+    node = advance_focus(device, node, "SKU", edit)
+    node = fill_focused(device, "SKU", ("",), "870010", node)
+    node = advance_focus(device, node, "Barcode", edit)
+    require(node.get("text", "") in ("", "Barcode"), "Unexpected barcode value")
+    node = advance_focus(device, node, "Category", edit)
+    require(node.get("text", "") in ("", "Category"), "Unexpected category value")
+    node = advance_focus(device, node, "Product photo", ("android.widget.Button", "android.widget.TextView"))
+    node = advance_focus(device, node, "Unit price (₹)", edit)
+    node = fill_focused(device, "Unit price (₹)", ("0.00", "0"), "25", node)
+    node = advance_focus(device, node, "Tax rate (%)", edit)
+    require(node.get("text", "") in ("0.00", "0", "Tax rate (%)"), "Unexpected tax value")
+    node = advance_focus(device, node, "Reorder at (units)", edit)
+    require(node.get("text", "") in ("5", "Reorder at (units)"), "Unexpected reorder value")
+    node = advance_focus(device, node, "Opening stock", edit)
+    node = fill_focused(device, "Opening stock", ("0",), "3", node)
+    node = advance_focus(device, node, "Opening unit cost (₹)", edit)
+    node = fill_focused(device, "Opening unit cost (₹)", ("0.00", "0"), "10", node)
+    node = advance_focus(device, node, "Add product", ("android.widget.Button",))
+    require("Add product" in (node.get("text"), node.get("content-desc")),
+            "Refuse submitting an unknown focused button")
+    device.shell("input", "keyevent", "KEYCODE_ENTER")
+
+def solo_check_records(device):
+    solo_label(device, "SX-00001", contains=True)
+    solo_label(device, "\u20b925.00", contains=True)
+    solo_label(device, "New sale", control=True, down=False)
+    device.tap(solo_label(device, "New sale", control=True, down=False))
+    solo_route(device, "Point of sale")
+    solo_label(device, "870010 \u00b7 2 in stock", contains=True)
+
+
+def solo_route(device, route):
+    device.wait(lambda ns: next((n for n in ns if n.get("class") == "android.webkit.WebView"
+                and n.get("text", "").startswith(route + " · ")
+                and not any(d.get("class") == "android.app.Dialog" for d in ns)), None),
+                "unobstructed " + route + " route", seconds=25)
+
+
+def solo_dialog(device, name):
+    device.wait(lambda ns: next((n for n in ns if n.get("class") == "android.app.Dialog"
+                and n.get("text") == name), None), "specific dialog " + name, seconds=20)
+
+
+def solo_checkout(device):
+    # Inventory-first route; do not use scanner's refocusing callback or the
+    # missing-product action that both previous attempts could not reach.
+    device.tap(solo_label(device, "Inventory", control=True))
+    solo_route(device, "Inventory")
+    # Inventory heading and its primary action establish navigation; the
+    # explanatory paragraph may be split into separate accessibility nodes.
+    device.tap(solo_label(device, "Add product", control=True, down=False))
+    solo_dialog(device, "Add product")
+    fill_product_with_tab(device)
+    solo_route(device, "Inventory")
+    solo_label(device, "Native-fixture-soap", contains=True)
+    # The catalogue button for the fixture displays the SKU & exact stock.
+    device.tap(solo_label(device, "New sale", control=True, down=False))
+    solo_route(device, "Point of sale")
+    solo_label(device, "870010 \u00b7 3 in stock", contains=True)
+    device.tap(solo_label(device, "Native-fixture-soap", contains=True, control=True))
+    solo_label(device, "1 unit in basket", contains=True)
+    solo_route(device, "Point of sale")
+    device.tap(solo_label(device, "Issue receipt", control=True))
+    solo_label(device, "Receipt SX-00001", contains=True)
+    solo_label(device, "\u20b925.00", contains=True)
+    print("PASS actual Solo offline synthetic checkout: SX-00001, INR 25.00.")
+
 def run_solo(device, activity):
+    # Wider real Android viewport avoids compact hamburger overlay.
+    # Only a disposable preflighted AVD is resized.
+    device.shell("wm", "size", "1440x1600")
+    device.shell("wm", "density", "160")
+    device.shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
+    time.sleep(2)
+
     require(device.shell("settings", "get", "global", "airplane_mode_on") == "1",
             "Solo runtime gate requires a fresh AVD in airplane mode.")
     # Airplane mode plus Wi-Fi disabled is the stable, device-level offline
@@ -212,10 +416,13 @@ def run_solo(device, activity):
             "Solo runtime gate requires Wi-Fi disabled on the throwaway AVD.")
     device.launch(activity)
     device.find_label("Working desk")
+    solo_route(device, "Overview")
+    solo_checkout(device)
     device.shell("am", "force-stop", device.package)
     device.launch(activity)
     device.find_label("Working desk")
-    print("PASS Solo emulator: exact APK opens and restarts with networking disabled.")
+    solo_check_records(device)
+    print("PASS Solo emulator: offline populated sale/stock persists after restart.")
 
 
 def main():
@@ -257,6 +464,8 @@ def main():
             device.find_label("Point of sale" if data else "Working desk")
             if data:
                 require(owner_state(data, url) == before, "Shared company changed during client upgrade.")
+            else:
+                solo_check_records(device)
             print("PASS same-package, same-QA-signer upgrade and visible workspace; no application data deletion.")
     finally:
         device.close()
