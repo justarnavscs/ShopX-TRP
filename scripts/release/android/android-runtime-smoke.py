@@ -260,36 +260,99 @@ def solo_label(device, label, *, contains=False, control=False, down=True):
     return solo_find(device, find, label, down=down)
 
 
-def solo_field(device, label, value, *, only_editor=False):
+def focused_dialog_control(device, label, previous=None):
+    # Hardware Tab advances real WebView focus. A focused app node, and not
+    # the IME window or old focus, must be observed before any synthetic input.
     def find(nodes):
-        visible = [n for n in nodes if centre(n)]
-        editors = [n for n in visible if n.get("class") == "android.widget.EditText"]
-        if only_editor and len(editors) == 1:
-            return editors[0]
-        for n in editors:
-            if label in (n.get("content-desc", ""), n.get("text", "")):
-                return n
-        for i, n in enumerate(visible):
-            if label in (n.get("text", ""), n.get("content-desc", "")):
-                # A web label may be exposed separately immediately before its edit field.
-                start = centre(n)
-                for following in visible[i+1:i+5]:
-                    if following.get("class") == "android.widget.EditText":
-                        end = centre(following)
-                        if abs(start[0] - end[0]) < 400 and 0 <= end[1] - start[1] < 350:
-                            return following
-        return None
-    field = solo_find(device, find, label)
+        if not any(n.get("class") == "android.app.Dialog" and n.get("text") == "Add product" for n in nodes):
+            return None
+        candidates = [n for n in nodes if n.get("package") == device.package and
+                      n.get("focused") == "true" and centre(n) and
+                      n.get("class") in ("android.widget.EditText", "android.widget.Button", "android.widget.TextView")]
+        if len(candidates) != 1:
+            return None
+        n = candidates[0]
+        signature = (n.get("class"), n.get("text"), n.get("content-desc"), n.get("bounds"))
+        return n if signature != previous else None
+    try:
+        return device.wait(find, "focused product control: " + label, seconds=12)
+    except RuntimeError:
+        with contextlib.suppress(Exception):
+            print("Synthetic focused-control diagnostic:", json.dumps([
+                [n.get("class"), n.get("text", "")[:60], n.get("content-desc", "")[:60], n.get("bounds")]
+                for n in device.ui() if n.get("package") == device.package and n.get("focused") == "true"
+            ][:8], ensure_ascii=True), flush=True)
+        raise
+
+
+def focus_signature(node):
+    return (node.get("class"), node.get("text"), node.get("content-desc"), node.get("bounds"))
+
+
+def fill_focused(device, label, expected, value, node):
+    require(node.get("class") == "android.widget.EditText", "Unexpected focused control for " + label)
+    # Existing values are verified before editing, including default numeric
+    # values. Empty text inputs may expose their accessible name instead.
+    require(node.get("text", "") in expected or node.get("text") == label,
+            "Unexpected initial value in focused " + label)
     require(SAFE_INPUT.fullmatch(value), "Invalid synthetic field value.")
-    device.tap(field)
     device.shell("input", "keyevent", "KEYCODE_MOVE_END")
     device.shell("input", "keyevent", *(["KEYCODE_DEL"] * 20))
     device.shell("input", "text", value)
-    device.wait(lambda ns: next((n for n in ns if n.get("class") == "android.widget.EditText"
-                and n.get("text") == value), None), "typed synthetic field " + label, seconds=12)
-    dismiss_solo_keyboard(device)
-    time.sleep(.3)
+    result = focused_dialog_control(device, label)
+    require(result.get("class") == "android.widget.EditText" and result.get("text") == value,
+            "Focused synthetic input was not applied to " + label)
+    print("Verified focused synthetic field:", label, flush=True)
+    return result
 
+
+def advance_focus(device, previous, label, expected_class):
+    device.shell("input", "keyevent", "KEYCODE_TAB")
+    result = focused_dialog_control(device, label, previous=focus_signature(previous))
+    require(result.get("class") in expected_class, "Unexpected focus class at " + label)
+    # The ordered form fields are pinned to this exact candidate. Reject
+    # another explicit accessible label instead of typing into a wrong control.
+    desc = result.get("content-desc", "")
+    explicit = ("Product name", "SKU", "Barcode", "Category", "Product photo",
+                "Unit price (₹)", "Tax rate (%)", "Reorder at (units)", "Opening stock",
+                "Opening unit cost (₹)", "Add product")
+    if desc in explicit:
+        require(desc == label, "Unexpected accessible focus label at " + label)
+    return result
+
+
+def fill_product_with_tab(device):
+    # The initial accessible input is selected once; all subsequent input uses
+    # verified native focus and the form's exact tab order. Never press Back
+    # (which could close the modal/activity) or swipe across an IME.
+    editors = [n for n in device.ui() if n.get("class") == "android.widget.EditText"
+               and n.get("package") == device.package and centre(n)]
+    require(editors, "No visible product fields")
+    device.tap(editors[0])
+    node = focused_dialog_control(device, "Product name")
+    node = fill_focused(device, "Product name", ("",), "Native-fixture-soap", node)
+    edit = ("android.widget.EditText",)
+    node = advance_focus(device, node, "SKU", edit)
+    node = fill_focused(device, "SKU", ("",), "870010", node)
+    node = advance_focus(device, node, "Barcode", edit)
+    require(node.get("text", "") in ("", "Barcode"), "Unexpected barcode value")
+    node = advance_focus(device, node, "Category", edit)
+    require(node.get("text", "") in ("", "Category"), "Unexpected category value")
+    node = advance_focus(device, node, "Product photo", ("android.widget.Button", "android.widget.TextView"))
+    node = advance_focus(device, node, "Unit price (₹)", edit)
+    node = fill_focused(device, "Unit price (₹)", ("0.00", "0"), "25", node)
+    node = advance_focus(device, node, "Tax rate (%)", edit)
+    require(node.get("text", "") in ("0.00", "0", "Tax rate (%)"), "Unexpected tax value")
+    node = advance_focus(device, node, "Reorder at (units)", edit)
+    require(node.get("text", "") in ("5", "Reorder at (units)"), "Unexpected reorder value")
+    node = advance_focus(device, node, "Opening stock", edit)
+    node = fill_focused(device, "Opening stock", ("0",), "3", node)
+    node = advance_focus(device, node, "Opening unit cost (₹)", edit)
+    node = fill_focused(device, "Opening unit cost (₹)", ("0.00", "0"), "10", node)
+    node = advance_focus(device, node, "Add product", ("android.widget.Button",))
+    require("Add product" in (node.get("text"), node.get("content-desc")),
+            "Refuse submitting an unknown focused button")
+    device.shell("input", "keyevent", "KEYCODE_ENTER")
 
 def solo_check_records(device):
     solo_label(device, "SX-00001", contains=True)
@@ -321,14 +384,7 @@ def solo_checkout(device):
     # explanatory paragraph may be split into separate accessibility nodes.
     device.tap(solo_label(device, "Add product", control=True, down=False))
     solo_dialog(device, "Add product")
-    solo_field(device, "Product name", "Native-fixture-soap")
-    solo_field(device, "SKU", "870010")
-    solo_field(device, "Unit price (\u20b9)", "25")
-    solo_field(device, "Opening stock", "3")
-    solo_field(device, "Opening unit cost (\u20b9)", "10")
-    dismiss_solo_keyboard(device)
-    solo_dialog(device, "Add product")
-    device.tap(solo_label(device, "Add product", control=True))
+    fill_product_with_tab(device)
     solo_route(device, "Inventory")
     solo_label(device, "Native-fixture-soap", contains=True)
     # The catalogue button for the fixture displays the SKU & exact stock.
