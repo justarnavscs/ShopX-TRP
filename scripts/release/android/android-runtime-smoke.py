@@ -522,7 +522,7 @@ def solo_native_backup(device, activity):
     device.shell("input", "keyevent", "KEYCODE_TAB")
     device.shell("input", "keyevent", "KEYCODE_ENTER")
     # Native picker opens by ACTION_CREATE_DOCUMENT. Explicitly select
-    # Downloads, set a unique synthetic name and click its Save control.
+    # Downloads, verify the synthetic name and activate its focused Save control.
     device.tap(saf_find(device, "Show roots"))
     device.tap(saf_find(device, "Downloads"))
     nodes = device.ui()
@@ -536,7 +536,39 @@ def solo_native_backup(device, activity):
     save = saf_find(device, "Save", control=True)
     require(save.get("clickable") == "true" and save.get("enabled") == "true",
             "Expected enabled clickable Save control")
-    device.tap(save)
+    # Use actual hardware focus instead of another coordinate tap. The prior
+    # draft showed DocumentsUI staying resumed after a visible Save tap.
+    # Pin the native picker package and resource ID to the observed control;
+    # do not activate any other item, even if it has a similar label.
+    save_id = save.get("resource-id", "")
+    picker_package = save.get("package", "")
+    require(picker_package.endswith(".documentsui") and
+            save_id.startswith(picker_package + ":id/"), "Native Save resource identity missing")
+    focused = False
+    for attempt in range(13):
+        nodes = device.ui()
+        candidate = [n for n in nodes if n.get("package") == picker_package and
+                     n.get("resource-id") == save_id and
+                     n.get("text", "").casefold() == "save" and centre(n) and
+                     n.get("focused") == "true" and n.get("enabled") == "true" and
+                     n.get("clickable") == "true"]
+        state = saf_state(device, "keyboard-focus-" + str(attempt))
+        require(state["picker_resumed"] and not state["app_resumed"],
+                "Unexpected resumed activity during native focus navigation")
+        focused = len(candidate) == 1
+        print("SAF keyboard target focused:", focused, flush=True)
+        if focused:
+            break
+        if attempt < 12:
+            device.shell("input", "keyevent", "KEYCODE_TAB")
+    require(focused, "Native Save did not receive verified keyboard focus within 12 Tab presses")
+    # Revalidate the exact focused enabled Save control immediately before
+    # one keyboard activation. Never force-return or inject a result.
+    require(any(n.get("package") == picker_package and n.get("resource-id") == save_id and
+                n.get("text", "").casefold() == "save" and n.get("focused") == "true" and
+                n.get("enabled") == "true" and n.get("clickable") == "true" and centre(n)
+                for n in device.ui()), "Native Save focus changed before activation")
+    device.shell("input", "keyevent", "KEYCODE_ENTER")
     # Distinguish DocumentsUI which remains resumed from an app which has
     # resumed but has not exposed its WebView UI. Never force-return.
     resumed = False
