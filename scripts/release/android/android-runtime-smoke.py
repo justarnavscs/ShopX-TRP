@@ -450,6 +450,169 @@ def run_solo(device, activity):
     print("PASS Solo emulator: offline populated sale/stock persists after restart.")
 
 
+def saf_state(device, stage):
+    # Only allowlisted synthetic UI state booleans. Never print raw dumps,
+    # document URIs, input fields, passwords, or the file content.
+    windows = device.shell("dumpsys", "activity", "activities")
+    resumed = [line for line in windows.splitlines() if "mResumedActivity:" in line or "topResumedActivity=" in line]
+    try:
+        nodes = device.ui()
+    except (ET.ParseError, subprocess.SubprocessError):
+        nodes = []
+    picker = [n for n in nodes if n.get("package","").endswith(".documentsui")]
+    save = [n for n in picker if n.get("text","").casefold() == "save" and centre(n)]
+    state = {
+        "app_resumed": any(device.package + "/" in line for line in resumed),
+        "picker_resumed": any(".documentsui/" in line for line in resumed),
+        "app_ui": device.is_visible_app(nodes),
+        "picker_ui": bool(picker),
+        "save_visible": bool(save),
+        "save_enabled": any(n.get("enabled") == "true" and n.get("clickable") == "true" for n in save),
+        "filename_focused": any(n.get("class") == "android.widget.EditText" and n.get("focused") == "true" for n in picker),
+        "confirm_visible": any(n.get("text","").casefold() in ("replace", "ok", "cancel") and centre(n) for n in picker),
+    }
+    print("SAF " + stage + ": " + json.dumps(state, sort_keys=True), flush=True)
+    return state
+
+
+def saf_find(device, label, *, control=False, seconds=40):
+    # Native DocumentsUI intentionally does not expose the ShopX WebView.
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        nodes = device.ui()
+        for n in nodes:
+            if n.get("package", "").endswith(".documentsui") and centre(n):
+                if label.casefold() in (n.get("text", "").casefold(), n.get("content-desc", "").casefold()) and n.get("enabled") == "true":
+                    if not control or n.get("clickable") == "true" or n.get("class") == "android.widget.Button":
+                        return n
+        time.sleep(.3)
+    saf_state(device, "control-not-found")
+    raise RuntimeError("Expected Android document picker control: " + label)
+
+
+def fill_backup_pass(device, number, password):
+    fields = device.editors(number)
+    require(fields and all(n.get("package") == device.package and n.get("password") == "true" for n in fields),
+            "Expected synthetic backup password editors")
+    device.tap(fields[0])
+    device.shell("input", "keyevent", "KEYCODE_MOVE_END")
+    device.shell("input", "keyevent", *(["KEYCODE_DEL"] * 32))
+    device.shell("input", "text", password)
+    if number == 2:
+        device.shell("input", "keyevent", "KEYCODE_TAB")
+        device.wait(lambda ns: next((n for n in ns if n.get("package") == device.package and
+                    n.get("class") == "android.widget.EditText" and n.get("password") == "true" and
+                    n.get("focused") == "true" and centre(n)), None), "focused confirmation passphrase")
+        device.shell("input", "text", password)
+
+
+def solo_native_backup(device, activity):
+    # Executed ONLY after exact installed synthetic checkout/restart and
+    # on the preflighted disposable emulator. Never signs into Drive.
+    phrase = "ShopX-fixture-restore-2026"
+    filename = "shopx-encrypted-backup.json"
+    destination = "/sdcard/Download/" + filename
+    require(not device.shell("ls", "/sdcard/Download").splitlines().count(filename),
+            "Unexpected existing synthetic fixture filename")
+    device.tap(solo_label(device, "Settings", control=True, down=False))
+    solo_route(device, "Settings")
+    device.tap(solo_label(device, "Save encrypted backup", control=True))
+    solo_dialog(device, "Encrypted local backup")
+    fill_backup_pass(device, 2, phrase)
+    device.shell("input", "keyevent", "KEYCODE_TAB")
+    device.shell("input", "keyevent", "KEYCODE_ENTER")
+    # Native picker opens by ACTION_CREATE_DOCUMENT. Explicitly select
+    # Downloads, set a unique synthetic name and click its Save control.
+    device.tap(saf_find(device, "Show roots"))
+    device.tap(saf_find(device, "Downloads"))
+    nodes = device.ui()
+    fields = [n for n in nodes if n.get("package","").endswith(".documentsui") and
+              n.get("class") == "android.widget.EditText" and centre(n)]
+    require(len(fields) == 1, "Expected native file name input")
+    require(fields[0].get("text") in (filename, filename.removesuffix(".json")),
+            "Unexpected native default backup name")
+    before = saf_state(device, "before-save")
+    require(before["picker_ui"] and before["save_enabled"], "Native Save control is not visibly enabled")
+    save = saf_find(device, "Save", control=True)
+    require(save.get("clickable") == "true" and save.get("enabled") == "true",
+            "Expected enabled clickable Save control")
+    device.tap(save)
+    # Distinguish DocumentsUI which remains resumed from an app which has
+    # resumed but has not exposed its WebView UI. Never force-return.
+    resumed = False
+    for attempt in range(6):
+        state = saf_state(device, "after-save-" + str(attempt))
+        if state["app_resumed"] and state["app_ui"] and not state["picker_ui"]:
+            resumed = True
+            break
+        time.sleep(2)
+    require(resumed, "SAF Save did not return to resumed app; inspect allowlisted states")
+    deadline = time.monotonic() + 45
+    raw = None
+    previous = None
+    envelope = None
+    while time.monotonic() < deadline:
+        result = device.result("exec-out", "cat", destination, timeout=10, check=False)
+        candidate = result.stdout
+        if result.returncode == 0 and not result.stderr.strip() and candidate:
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict) and previous == candidate:
+                    raw, envelope = candidate, parsed
+                    break
+                previous = candidate
+            except (ValueError, TypeError):
+                previous = None
+        else:
+            previous = None
+        time.sleep(1)
+    require(raw is not None and envelope is not None,
+            "Fresh local Downloads file never contained stable valid JSON after native Save")
+    print("Native Downloads file stable; bytes:", len(raw.encode("utf-8")), flush=True)
+    require(envelope.get("format") == "shopx-trp-encrypted-v1" and
+            all(isinstance(envelope.get(k), str) and envelope[k] for k in ("salt","iv","data")) and
+            "Native-fixture-soap" not in raw and "SX-00001" not in raw,
+            "Native backup was not an encrypted envelope")
+    print("PASS native Android SAF encrypted file written to Downloads.", flush=True)
+    # Restore from the same native file, not a WebView injection.
+    device.tap(solo_label(device, "Open encrypted backup", control=True))
+    device.tap(saf_find(device, "Show roots"))
+    device.tap(saf_find(device, "Downloads"))
+    device.tap(saf_find(device, filename))
+    solo_dialog(device, "Unlock encrypted backup")
+    fill_backup_pass(device, 1, "ShopX-fixture-wrong-2026")
+    device.shell("input", "keyevent", "KEYCODE_TAB")
+    device.shell("input", "keyevent", "KEYCODE_ENTER")
+    device.find_label("The passphrase is incorrect or the backup has been changed.", contains=True)
+    solo_dialog(device, "Unlock encrypted backup")
+    print("PASS native Android SAF wrong passphrase rejected before import.", flush=True)
+    fill_backup_pass(device, 1, phrase)
+    device.shell("input", "keyevent", "KEYCODE_TAB")
+    device.shell("input", "keyevent", "KEYCODE_ENTER")
+    solo_dialog(device, "Confirm workspace import")
+    device.find_label("1 product", contains=True)
+    device.find_label("1 receipt", contains=True)
+    device.tap(solo_label(device, "Import this backup", control=True))
+    solo_route(device, "Overview")
+    device.find_label("Backup restored as a separate company.", contains=True)
+    device.tap(solo_label(device, "Point of sale", control=True, down=False))
+    solo_route(device, "Point of sale")
+    solo_label(device, "870010 · 2 in stock", contains=True)
+    device.shell("am", "force-stop", device.package)
+    device.launch(activity)
+    device.find_label("Working desk")
+    device.tap(solo_label(device, "Accounting", control=True, down=False))
+    solo_route(device, "Accounting")
+    solo_label(device, "SX-00001", contains=True)
+    solo_label(device, "₹25.00", contains=True)
+    device.tap(solo_label(device, "Point of sale", control=True, down=False))
+    solo_route(device, "Point of sale")
+    solo_label(device, "870010 · 2 in stock", contains=True)
+    print("PASS native Android SAF separate-company restore, receipt and stock after restart.", flush=True)
+    device.shell("rm", "-f", destination)
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("edition", choices=["solo", "team"])
@@ -493,6 +656,9 @@ def main():
                 solo_check_records(device)
                 wait_solo_offline(device)
             print("PASS same-package, same-QA-signer upgrade and visible workspace; no application data deletion.")
+        if args.edition == "solo":
+            solo_native_backup(device, activity)
+            wait_solo_offline(device)
     finally:
         device.close()
 
