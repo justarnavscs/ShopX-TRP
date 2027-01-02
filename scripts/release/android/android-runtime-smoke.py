@@ -612,44 +612,36 @@ def solo_native_backup(device, activity):
     require(len(fields) == 1, "Expected native file name input")
     require(fields[0].get("text") in (filename, filename.removesuffix(".json")),
             "Unexpected native default backup name")
-    before = saf_state(device, "before-save")
-    require(before["picker_ui"] and before["save_enabled"], "Native Save control is not visibly enabled")
-    save = saf_find(device, "Save", control=True)
-    require(save.get("clickable") == "true" and save.get("enabled") == "true",
-            "Expected enabled clickable Save control")
-    # Use actual hardware focus instead of another coordinate tap. The prior
-    # draft showed DocumentsUI staying resumed after a visible Save tap.
-    # Pin the native picker package and resource ID to the observed control;
-    # do not activate any other item, even if it has a similar label.
-    save_id = save.get("resource-id", "")
-    picker_package = save.get("package", "")
-    require(picker_package.endswith(".documentsui") and
-            save_id.startswith(picker_package + ":id/"), "Native Save resource identity missing")
-    focused = False
-    for attempt in range(13):
-        nodes = device.ui()
-        candidate = [n for n in nodes if n.get("package") == picker_package and
-                     n.get("resource-id") == save_id and
-                     n.get("text", "").casefold() == "save" and centre(n) and
-                     n.get("focused") == "true" and n.get("enabled") == "true" and
-                     n.get("clickable") == "true"]
-        state = saf_state(device, "keyboard-focus-" + str(attempt))
-        require(state["picker_resumed"] and not state["app_resumed"],
-                "Unexpected resumed activity during native focus navigation")
-        focused = len(candidate) == 1
-        print("SAF keyboard target focused:", focused, flush=True)
-        if focused:
+    # Two consecutive settled samples were necessary for the successful
+    # actual Back/cancel diagnostic. Require the one enabled visible native
+    # Save target to remain identical across both samples before one tap.
+    # Some AOSP builds omit resource-id for this native accessibility node.
+    # Match exact DocumentsUI package, label, bounds, and unique target;
+    # the runtime must still return and write a real encrypted file.
+    previous_target = None
+    settled = False
+    deadline = time.monotonic() + 30
+    for attempt in range(12):
+        if time.monotonic() >= deadline:
             break
-        if attempt < 12:
-            device.shell("input", "keyevent", "KEYCODE_TAB")
-    require(focused, "Native Save did not receive verified keyboard focus within 12 Tab presses")
-    # Revalidate the exact focused enabled Save control immediately before
-    # one keyboard activation. Never force-return or inject a result.
-    require(any(n.get("package") == picker_package and n.get("resource-id") == save_id and
-                n.get("text", "").casefold() == "save" and n.get("focused") == "true" and
-                n.get("enabled") == "true" and n.get("clickable") == "true" and centre(n)
-                for n in device.ui()), "Native Save focus changed before activation")
-    device.shell("input", "keyevent", "KEYCODE_ENTER")
+        state = saf_state(device, "save-settle-" + str(attempt))
+        nodes = device.ui()
+        candidates = [n for n in nodes if n.get("package", "").endswith(".documentsui")
+                      and n.get("text", "").casefold() == "save" and centre(n)
+                      and n.get("enabled") == "true" and n.get("clickable") == "true"]
+        ready = (state["picker_resumed"] and state["picker_ui"] and not state["app_resumed"]
+                 and not state["app_ui"] and state["save_visible"] and state["save_enabled"]
+                 and len(candidates) == 1 and not device.is_visible_app(nodes))
+        target = (candidates[0].get("package"), candidates[0].get("bounds"),
+                  candidates[0].get("resource-id")) if ready else None
+        if target is not None and target == previous_target:
+            settled = True
+            save = candidates[0]
+            break
+        previous_target = target
+        time.sleep(1)
+    require(settled, "Expected two stable resumed DocumentsUI samples and one unchanged Save target")
+    device.tap(save)
     # Distinguish DocumentsUI which remains resumed from an app which has
     # resumed but has not exposed its WebView UI. Never force-return.
     resumed = False
@@ -770,7 +762,7 @@ def main():
                 wait_solo_offline(device)
             print("PASS same-package, same-QA-signer upgrade and visible workspace; no application data deletion.")
         if args.edition == "solo":
-            solo_cancel_native_export(device, activity)
+            solo_native_backup(device, activity)
             wait_solo_offline(device)
     finally:
         device.close()
