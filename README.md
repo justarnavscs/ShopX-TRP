@@ -88,5 +88,3 @@ ShopX asks only for the `drive.file` scope. Backups contain an AES-256-GCM encry
 The public URL delivers code only. Export a local copy or use optional encrypted Drive backups to recover or transfer a company between devices. Role previews configure the interface and do not isolate users sharing one browser profile. Live banking and automated WhatsApp replies require external provider configuration. Indian statutory GST filings, e-invoicing, payroll, manufacturing and full TallyPrime parity are beyond this edition. Tax fields and printed records are for internal accounting.
 
 The original ShopX implementation is available under **MIT OR Apache-2.0**. See `dist/MIT.txt` and `dist/Apache-2.0.txt`. The bundled ZXing barcode decoder is distributed under its separate Apache-2.0 license in `dist/zxing-counter-LICENSE.txt`.
-
-Project updates: [The Studio ArnX on Instagram](https://www.instagram.com/thestudioarnx/).
