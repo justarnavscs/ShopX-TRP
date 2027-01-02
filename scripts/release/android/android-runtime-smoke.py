@@ -506,6 +506,87 @@ def fill_backup_pass(device, number, password):
         device.shell("input", "text", password)
 
 
+
+def solo_cancel_native_export(device, activity):
+    # Diagnostic-only test, deliberately does not qualify actual Save/restore.
+    # All data is a generated one-receipt fixture on the preflighted AVD.
+    phrase = "ShopX-fixture-restore-2026"
+    name = "shopx-encrypted-backup.json"
+    before_files = device.shell("ls", "/sdcard/Download").splitlines()
+    require(name not in before_files, "Unexpected existing synthetic fixture file")
+    device.tap(solo_label(device, "Settings", control=True, down=False))
+    solo_route(device, "Settings")
+    device.tap(solo_label(device, "Save encrypted backup", control=True))
+    solo_dialog(device, "Encrypted local backup")
+    fill_backup_pass(device, 2, phrase)
+    device.shell("input", "keyevent", "KEYCODE_TAB")
+    device.shell("input", "keyevent", "KEYCODE_ENTER")
+
+    def verify_picker(stage):
+        # Activity-manager may still report the departing app while
+        # UIAutomator sees DocumentsUI. Require two stable samples before Back.
+        consecutive = 0
+        deadline = time.monotonic() + 30
+        for attempt in range(12):
+            if time.monotonic() >= deadline:
+                break
+            state = saf_state(device, stage + "-settle-" + str(attempt))
+            ready = (state["picker_resumed"] and state["picker_ui"] and
+                     not state["app_resumed"] and not state["app_ui"] and
+                     state["save_visible"] and state["save_enabled"])
+            consecutive = consecutive + 1 if ready else 0
+            if consecutive == 2:
+                return
+            time.sleep(1)
+        raise RuntimeError("Expected two stable resumed DocumentsUI samples before cancellation")
+
+    def cancel_picker(stage):
+        verify_picker(stage)
+        device.shell("input", "keyevent", "KEYCODE_BACK")
+        for attempt in range(8):
+            state = saf_state(device, stage + "-return-" + str(attempt))
+            if state["app_resumed"] and state["app_ui"] and not state["picker_ui"]:
+                break
+            time.sleep(2)
+        else:
+            raise RuntimeError("Native Back did not return from picker to app")
+        # Cancelled native operation resolves null, leaves the modal open and
+        # re-enables Submit. Absence of a toast alone is not sufficient.
+        solo_dialog(device, "Encrypted local backup")
+        button = device.find_label("Choose save location", control=True)
+        require(button.get("enabled") == "true", "Cancelled backup did not re-enable retry")
+        require(not any("Encrypted file written" in n.get("text", "") or
+                        "Encrypted file written" in n.get("content-desc", "")
+                        for n in device.ui()), "Cancelled backup misleadingly reports success")
+        require(device.shell("ls", "/sdcard/Download").splitlines() == before_files,
+                "Unexpected change to disposable Downloads after cancellation")
+
+    cancel_picker("cancel-first")
+    print("PASS Solo native picker cancellation: app resumed, no save success, retry available.", flush=True)
+    # Retry via actual existing enabled button, not a fake activity result.
+    device.tap(device.find_label("Choose save location", control=True))
+    cancel_picker("cancel-retry")
+    print("PASS Solo retry opened another real picker and cancellation returned.", flush=True)
+    device.tap(device.find_label("Close dialog", control=True))
+    solo_route(device, "Settings")
+    device.tap(solo_label(device, "Accounting", control=True, down=False))
+    solo_route(device, "Accounting")
+    solo_label(device, "SX-00001", contains=True)
+    solo_label(device, "₹25.00", contains=True)
+    device.tap(solo_label(device, "Point of sale", control=True, down=False))
+    solo_route(device, "Point of sale")
+    solo_label(device, "870010 · 2 in stock", contains=True)
+    device.shell("am", "force-stop", device.package)
+    device.launch(activity)
+    device.find_label("Working desk")
+    solo_check_records(device)
+    wait_solo_offline(device)
+    print("PASS Solo cancelled backups: receipt, stock and restart preserved.", flush=True)
+    # Fail closed: a green Verify Android workflow is not intended to certify
+    # full restoration merely because this distinct cancellation test passes.
+    raise RuntimeError("Cancellation diagnostic completed; actual Save and restore are unqualified.")
+
+
 def solo_native_backup(device, activity):
     # Executed ONLY after exact installed synthetic checkout/restart and
     # on the preflighted disposable emulator. Never signs into Drive.
@@ -689,7 +770,7 @@ def main():
                 wait_solo_offline(device)
             print("PASS same-package, same-QA-signer upgrade and visible workspace; no application data deletion.")
         if args.edition == "solo":
-            solo_native_backup(device, activity)
+            solo_cancel_native_export(device, activity)
             wait_solo_offline(device)
     finally:
         device.close()
