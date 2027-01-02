@@ -523,11 +523,22 @@ def solo_cancel_native_export(device, activity):
     device.shell("input", "keyevent", "KEYCODE_ENTER")
 
     def verify_picker(stage):
-        state = saf_state(device, stage)
-        require(state["picker_resumed"] and state["picker_ui"] and not state["app_resumed"],
-                "Expected actual resumed DocumentsUI before cancellation")
-        require(state["save_visible"] and state["save_enabled"],
-                "Picker is not at an actionable Save screen")
+        # Activity-manager may still report the departing app while
+        # UIAutomator sees DocumentsUI. Require two stable samples before Back.
+        consecutive = 0
+        deadline = time.monotonic() + 30
+        for attempt in range(12):
+            if time.monotonic() >= deadline:
+                break
+            state = saf_state(device, stage + "-settle-" + str(attempt))
+            ready = (state["picker_resumed"] and state["picker_ui"] and
+                     not state["app_resumed"] and not state["app_ui"] and
+                     state["save_visible"] and state["save_enabled"])
+            consecutive = consecutive + 1 if ready else 0
+            if consecutive == 2:
+                return
+            time.sleep(1)
+        raise RuntimeError("Expected two stable resumed DocumentsUI samples before cancellation")
 
     def cancel_picker(stage):
         verify_picker(stage)
